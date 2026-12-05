@@ -1,0 +1,320 @@
+import { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  ArrowRight, ArrowUp, Camera, ChevronDown, Coffee, Copy, Images, Menu, MessageCircle,
+  Moon, PanelRight, Pin, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, UserRound, X,
+} from 'lucide-react';
+import { API, dateLabel, emptyImage, portrait, readDraft, request } from './api';
+import type { ImageParams, Job, Settings, State } from './api';
+import { CharacterEditor } from './character';
+import { activeJob, EmptyCharacter, Gallery, MemoryView, Modal, SettingsView, Studio } from './views';
+import './style.css';
+
+const navigation = [
+  ['chat', 'Чат', MessageCircle], ['profile', 'Профиль', UserRound], ['studio', 'Студия', Sparkles],
+  ['gallery', 'Галерея', Images], ['memory', 'Память', Pin], ['settings', 'Настройки', Settings2],
+] as const;
+type Page = typeof navigation[number][0] | 'welcome' | 'wizard';
+
+function Welcome({ openDemo, openWizard, busy }: { openDemo: () => void; openWizard: () => void; busy: boolean }) {
+  return <main className="welcome">
+    <img className="welcome-portrait" src="/portrait.webp" alt="Алиса, вымышленный демо-персонаж" />
+    <div className="welcome-content">
+      <div className="pill"><span /> ИНТЕРАКТИВНОЕ ДЕМО</div>
+      <h1>Ваш личный<br /><em>мир общения.</em></h1>
+      <p>Познакомьтесь с Алисой или создайте своего персонажа. Общайтесь, сохраняйте важные моменты и собирайте иллюстрации в галерее.</p>
+      <div className="actions">
+        <button className="button primary" disabled={busy} onClick={openDemo}>Открыть демо <ArrowRight size={17} /></button>
+        <button className="button subtle" disabled={busy} onClick={openWizard}>Создать персонажа</button>
+      </div>
+      <span className="welcome-privacy"><ShieldCheck size={16} /> Локально · без аккаунта и GPU</span>
+    </div>
+    <aside className="welcome-credit"><span>ДЕМО-ПЕРСОНАЖ</span><strong>Алиса, 29</strong></aside>
+  </main>;
+}
+
+function App() {
+  const [state, setState] = useState<State | null>(null);
+  const [page, setPage] = useState<Page>('welcome');
+  const [jobs, setJobs] = useState<Record<string, Job>>({});
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [mobilePanel, setMobilePanel] = useState(false);
+  const [imageDialog, setImageDialog] = useState(false);
+  const [image, setImage] = useState<ImageParams>(emptyImage);
+  const [draft, setDraft] = useState(() => readDraft('velvet-chat-draft', ''));
+  const streams = useRef(new Map<string, EventSource>());
+  const refreshNumber = useRef(0);
+  const sendId = useRef<string | null>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+
+  async function refresh() {
+    const number = ++refreshNumber.current;
+    const updated = await request<State>('/state');
+    if (number === refreshNumber.current) setState(updated);
+    return updated;
+  }
+
+  function showError(reason: unknown) {
+    setError(reason instanceof Error ? reason.message : 'Операция не выполнена.');
+  }
+
+  function watch(job: Job) {
+    if (streams.current.has(job.id)) return;
+    if (!activeJob(job)) { void refresh().catch(showError); return; }
+    setJobs(previous => ({ ...previous, [job.id]: job }));
+    const events = new EventSource(API + '/jobs/' + job.id + '/events');
+    streams.current.set(job.id, events);
+    const stop = () => { events.close(); streams.current.delete(job.id); };
+    events.onmessage = event => {
+      const current = JSON.parse(event.data) as Job;
+      setJobs(previous => ({ ...previous, [current.id]: current }));
+      if (!activeJob(current)) {
+        stop();
+        if (current.error) setError(current.error.message);
+        else if (current.status === 'cancelled') setNotice('Задача отменена.');
+        else if (current.kind === 'image') setNotice('Демо-иллюстрация сохранена в галерее.');
+        void refresh().catch(showError);
+      }
+    };
+    events.onerror = () => {
+      stop();
+      setError('Поток прерван. Можно переподключиться или проверить статус задачи.');
+      setJobs(previous => { const next = { ...previous }; delete next[job.id]; return next; });
+    };
+  }
+
+  async function connect() {
+    setError('');
+    await request('/session', 'POST');
+    const data = await refresh();
+    data.jobs.forEach(watch);
+    setPage(current => current === 'welcome' && data.character ? 'chat' : current);
+  }
+
+  useEffect(() => {
+    void connect().catch(showError);
+    const active = streams.current;
+    return () => { active.forEach(events => events.close()); active.clear(); };
+  }, []);
+
+  const running = Object.values(jobs).filter(activeJob);
+  const chatJob = running.find(job => job.kind === 'chat');
+  const messages = state?.messages;
+  const streamText = chatJob?.text;
+  useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }); }, [messages, streamText, page]);
+
+  function go(destination: Page) { setPage(destination); setMenu(false); }
+  function changeDraft(next: string) {
+    if (next !== draft) sendId.current = null;
+    setDraft(next);
+    localStorage.setItem('velvet-chat-draft', JSON.stringify(next));
+  }
+
+  async function mutate(path: string, method: string, body?: unknown) {
+    setError('');
+    setNotice('');
+    try { await request(path, method, body); await refresh(); return true; }
+    catch (issue) { showError(issue); return false; }
+  }
+
+  async function openDemo() {
+    setBusy(true);
+    try { if (await mutate('/demo', 'POST')) go('chat'); }
+    finally { setBusy(false); }
+  }
+
+  async function enqueue(path: string, params?: unknown) {
+    setError('');
+    setNotice('');
+    const job = await request<Job>(path, 'POST', params);
+    watch(job);
+    return job;
+  }
+
+  async function send(content: string) {
+    if (!content.trim() || sending || chatJob) return;
+    setSending(true);
+    const id = sendId.current ?? crypto.randomUUID();
+    sendId.current = id;
+    try {
+      await enqueue('/messages', { content, request_id: id });
+      changeDraft('');
+      sendId.current = null;
+      await refresh();
+    } catch (issue) { showError(issue); }
+    finally { setSending(false); }
+  }
+
+  function imagePrompt(prompt = '') {
+    setImage({ ...emptyImage, prompt, in_chat: true });
+    setImageDialog(true);
+  }
+
+  function cancel(id: string) {
+    void mutate('/jobs/' + id + '/cancel', 'POST');
+  }
+
+  function updateSettings(settings: Settings) {
+    void mutate('/settings', 'PUT', { profile: settings.profile, hardware: settings.hardware, panel: settings.panel });
+  }
+
+  const character = state?.character;
+  const narrow = window.matchMedia('(max-width: 480px)').matches;
+  const panelOpen = narrow ? mobilePanel : !!state?.settings.panel;
+  function togglePanel() {
+    if (narrow) setMobilePanel(!mobilePanel);
+    else if (state) updateSettings({ ...state.settings, panel: !state.settings.panel });
+  }
+  const linked = new Set(state?.messages.flatMap(message => message.media_id ? [message.media_id] : []));
+  const onWizardBack = () => go(character ? 'profile' : 'welcome');
+  const file = (id: string) => state?.media.find(media => media.id === id);
+  const latest = state?.messages.at(-1);
+  const time = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const imageForm = character && <Studio character={character} value={image} setValue={setImage}
+    jobs={running} cancel={cancel} inChat={imageDialog} generate={() => {
+      void enqueue('/images/jobs', { ...image, in_chat: imageDialog }).then(() => {
+        if (imageDialog) setImageDialog(false);
+      }).catch(showError);
+    }} />;
+
+  return <div className="shell">
+    <aside className={'sidebar' + (menu ? ' open' : '')}>
+      <button className="brand" onClick={() => go(character ? 'chat' : 'welcome')} aria-label="Velvet, главная">
+        <span className="brand-icon"><Sparkles size={20} strokeWidth={1.7} /></span><span>Velvet<i>.</i></span>
+      </button>
+      <nav aria-label="Основная навигация">{navigation.map(([key, label, Icon]) =>
+        <button key={key} className={page === key ? 'nav-active' : ''} aria-current={page === key ? 'page' : undefined}
+          onClick={() => go(key)}><Icon size={19} strokeWidth={1.7} />{label}</button>)}</nav>
+      <div className="sidebar-bottom">
+        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>Демо · без подключения к AI</small></div></div>
+        <button className="sidebar-profile" onClick={() => go(character ? 'profile' : 'settings')}>
+          <span className="avatar">{character ? <img src={portrait(character)} alt="" /> : <UserRound size={17} />}</span>
+          <span><strong>{character?.name ?? 'Velvet'}</strong><small>{character ? 'Ваш персонаж' : 'Настройки приложения'}</small></span><ChevronDown size={14} />
+        </button>
+      </div>
+    </aside>
+    <div className="workspace">
+      <header className="topbar">
+        <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
+        <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
+        <span className="pill top-pill"><Sparkles size={13} /> Демо-режим</span>
+        {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
+          onClick={togglePanel}><PanelRight size={19} /></button>}
+      </header>
+      {(error || notice) && <div className={'feedback ' + (error ? 'error' : '')} role={error ? 'alert' : 'status'}>
+        <span>{error || notice}</span>
+        {error && <button className="text-button" onClick={() => void connect().catch(showError)}>Переподключиться</button>}
+        <button className="icon-btn" aria-label="Закрыть уведомление" onClick={() => { setError(''); setNotice(''); }}><X size={17} /></button>
+      </div>}
+      {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
+      {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
+      {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor key={page} state={state} wizard={page === 'wizard'}
+        onBack={onWizardBack} refresh={refresh} onReplace={() => go('wizard')} onSave={async form => {
+          const { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed } = form;
+          await request('/character' + (page === 'wizard' && character ? '?replace=true' : ''), 'PUT',
+            { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed });
+          await refresh();
+          if (page === 'wizard') go('chat');
+          else setNotice('Профиль сохранён.');
+        }} />}
+      {state && page === 'gallery' && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
+        replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); }} />}
+      {state && page === 'settings' && <SettingsView state={state} save={updateSettings} reset={() => {
+        void mutate('/state', 'DELETE').then(ok => {
+          if (!ok) return;
+          streams.current.forEach(events => events.close());
+          streams.current.clear();
+          setJobs({});
+          changeDraft('');
+          localStorage.removeItem('velvet-character-draft');
+          localStorage.removeItem('velvet-character-mode');
+          go('welcome');
+        });
+      }} />}
+      {state && !character && ['chat', 'profile', 'studio', 'memory'].includes(page) && <EmptyCharacter onStart={() => go('welcome')} />}
+      {state && character && page === 'memory' && <MemoryView state={state} mutate={mutate} />}
+      {state && character && page === 'studio' && !imageDialog && imageForm}
+      {state && character && page === 'chat' && <div className={'chat-layout' + (panelOpen ? '' : ' collapsed')}>
+        <main className="chat">
+          <div className="chat-head">
+            <img className="avatar" src={portrait(character)} alt="" />
+            <div><h1>{character.name}</h1><p><span className="status-dot" /> Демо-персонаж</p></div>
+            <button className="icon-btn" aria-label="Открыть профиль" onClick={() => go('profile')}><UserRound size={19} /></button>
+          </div>
+          <div className="conversation" role="log" aria-label="Сообщения">
+            {state.messages.length > 0 && <div className="day"><span />{dateLabel(state.messages[0].created_at)}<span /></div>}
+            {state.messages.map(message => <article key={message.id} className={'message ' + message.role}>
+              {message.role === 'assistant' && <img className="avatar" src={portrait(character)} alt="" />}
+              <div className="message-body">
+                <div className="message-meta"><strong>{message.role === 'assistant' ? character.name : 'Вы'}</strong><time>{time(message.created_at)}</time></div>
+                <div className="bubble">{message.content}
+                  {message.media_id && (file(message.media_id) ? <button className="message-image" onClick={() => go('gallery')}>
+                    <img src={file(message.media_id)?.url} alt={file(message.media_id)?.parameters.prompt} /></button>
+                    : <p className="muted fine">Иллюстрация удалена из галереи.</p>)}
+                </div>
+                <div className="message-tools">
+                  <button className="icon-btn" title="Копировать" aria-label="Копировать сообщение"
+                    onClick={() => void navigator.clipboard.writeText(message.content).then(() => setNotice('Сообщение скопировано.')).catch(showError)}><Copy size={14} /></button>
+                  {(message.source || (message.role === 'user' && latest?.id === message.id)) && <button className="icon-btn" title="Повторить ответ"
+                    aria-label="Повторить ответ" disabled={!!chatJob || sending} onClick={() => {
+                      setSending(true);
+                      void enqueue('/messages/' + message.id + '/retry').catch(showError).finally(() => setSending(false));
+                    }}><RefreshCw size={14} /></button>}
+                </div>
+              </div>
+            </article>)}
+            {chatJob && <article className="message assistant"><img className="avatar" src={portrait(character)} alt="" />
+              <div className="message-body"><div className="message-meta"><strong>{character.name}</strong><span>Демо-ответ</span></div>
+                <div className="bubble streaming">{chatJob.text || (chatJob.status === 'queued' ? 'В очереди…' : 'Печатает…')}</div></div></article>}
+            <div ref={bottom} />
+          </div>
+          <div className="composer-wrap">
+            <div className="chips suggestions">
+              <button onClick={() => changeDraft('Как прошёл твой день?')}><MessageCircle size={14} /> Как прошёл день?</button>
+              <button onClick={() => changeDraft('Расскажи о любимом кафе')}><Coffee size={14} /> О любимом кафе</button>
+              <button onClick={() => imagePrompt('Кофе у дождливого окна')}><Sparkles size={14} /> Создать сцену</button>
+            </div>
+            <form className="composer" onSubmit={event => { event.preventDefault(); void send(draft); }}>
+              <button type="button" className="icon-btn" aria-label="Иллюстрация из чата" onClick={() => imagePrompt()}><Images size={21} /></button>
+              <textarea rows={1} aria-label="Сообщение" placeholder="Напишите сообщение…" maxLength={4000} value={draft}
+                onChange={event => changeDraft(event.target.value)} onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(draft); }
+                }} />
+              {chatJob ? <button className="send" type="button" aria-label="Остановить ответ" onClick={() => cancel(chatJob.id)}><Square size={16} fill="currentColor" /></button>
+                : <button className="send" aria-label="Отправить" disabled={!draft.trim() || sending}><ArrowUp size={21} /></button>}
+            </form>
+            <small>Демо-ответы создаёт MockProvider. Диалог хранится локально.</small>
+          </div>
+        </main>
+        {panelOpen && <aside className="character-panel">
+          <div className="panel-title"><span>Персонаж</span><button className="icon-btn" aria-label="Свернуть панель"
+            onClick={togglePanel}><PanelRight size={17} /></button></div>
+          <div className="portrait-card"><img src={portrait(character)} alt={character.references.length ? 'Локальный референс' : 'Демонстрационный портрет'} />
+            <div><span className="pill"><span /> ДЕМО</span><h2>{character.name}, {character.age}</h2><p>{character.relationship || 'Ваш персонаж'}</p></div>
+          </div>
+          <p className="character-description">{character.biography || character.appearance || 'Дополните анкету персонажа в профиле.'}</p>
+          <button className="button subtle full" onClick={() => go('profile')}><UserRound size={16} /> Открыть профиль <ArrowRight size={15} /></button>
+          <div className="quick">
+            <h3>Быстрые действия</h3>
+            <button onClick={() => imagePrompt('Демо-селфи в мягком свете')}><Camera size={17} /> Селфи <ArrowRight size={14} /></button>
+            <button onClick={() => imagePrompt('Повседневный портрет у окна')}><UserRound size={17} /> Повседневный портрет <ArrowRight size={14} /></button>
+            <button onClick={() => imagePrompt('Вечерний образ в городе')}><Moon size={17} /> Вечерний образ <ArrowRight size={14} /></button>
+            <button onClick={() => changeDraft('Давай начнём новую сцену в книжном кафе.')}><Sparkles size={17} /> Новая сюжетная сцена <ArrowRight size={14} /></button>
+          </div>
+        </aside>}
+      </div>}
+      {imageDialog && <Modal title="Иллюстрация из чата" close={() => setImageDialog(false)}>
+        {!image.prompt && latest && <button className="button subtle small" onClick={() => setImage({ ...image,
+          prompt: 'Нейтральная сцена по теме разговора: ' + latest.content.slice(0, 180),
+        })}>Использовать контекст чата</button>}
+        {imageForm}
+      </Modal>}
+    </div>
+  </div>;
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

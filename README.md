@@ -75,7 +75,6 @@ VELVET_DATA_DIR="$(mktemp -d)" PYTHONPATH=backend .venv/bin/python -m velvet --p
 ```powershell
 .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
 rustup target add x86_64-pc-windows-msvc
-cargo install tauri-cli --version 2.5.0 --locked
 ./scripts/Build-Windows.ps1
 ```
 

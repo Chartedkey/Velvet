@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $Python = Join-Path $PWD '.venv/Scripts/python.exe'
 $Target = 'x86_64-pc-windows-msvc'
+$TauriCli = Join-Path $PWD 'frontend/node_modules/@tauri-apps/cli/tauri.js'
 $Sidecar = 'desktop/src-tauri/binaries'
 
 npm --prefix frontend ci
@@ -47,9 +48,9 @@ try {
 
 Push-Location desktop/src-tauri
 try {
-    cargo test --locked --target $Target
+    cargo test --release --locked --target $Target
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    cargo tauri build --target $Target -- --locked
+    node $TauriCli build --ci --target $Target -- --locked
     exit $LASTEXITCODE
 } finally {
     Pop-Location

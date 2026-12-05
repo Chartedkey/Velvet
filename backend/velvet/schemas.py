@@ -1,0 +1,70 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Score = Annotated[int, Field(ge=0, le=100)]
+Category = Literal["Факты", "События", "Предпочтения", "Отношения", "Резюме"]
+Profile = Literal["eco", "balanced", "quality"]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Traits(Input):
+    warmth: Score = 50
+    humor: Score = 50
+    initiative: Score = 50
+    romance: Score = 50
+    talkative: Score = 50
+    seriousness: Score = 50
+    empathy: Score = 50
+    confidence: Score = 50
+    independence: Score = 50
+
+
+class Character(Input):
+    name: Short
+    age: int = Field(ge=18, le=120)
+    style: str = Field(default="", max_length=100)
+    appearance: str = Field(default="", max_length=4000)
+    biography: str = Field(default="", max_length=4000)
+    interests: str = Field(default="", max_length=4000)
+    personality: str = Field(default="", max_length=4000)
+    speech: str = Field(default="", max_length=4000)
+    relationship: str = Field(default="", max_length=4000)
+    greeting: Text
+    traits: Traits = Field(default_factory=Traits)
+    references: list[str] = Field(default_factory=list, max_length=10)
+    confirmed: bool = False
+
+
+class Message(Input):
+    content: Text
+    request_id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9-]{1,64}$")]
+
+
+class ImageRequest(Input):
+    prompt: Text
+    clothing: str = Field(default="", max_length=150)
+    background: str = Field(default="", max_length=150)
+    lighting: str = Field(default="", max_length=150)
+    style: str = Field(default="", max_length=150)
+    size: Literal["512×768", "768×1024", "1024×1024"] = "512×768"
+    in_chat: bool = False
+    simulate_oom: bool = False
+
+
+class Memory(Input):
+    content: Text
+    category: Category = "Факты"
+    pinned: bool = False
+    source: str | None = None
+
+
+class Settings(Input):
+    profile: Profile = "balanced"
+    hardware: Literal["auto", "target"] = "auto"
+    panel: bool = True

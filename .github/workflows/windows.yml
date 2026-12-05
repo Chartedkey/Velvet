@@ -1,0 +1,28 @@
+name: Velvet Windows
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  tauri:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          py -3.12 -m venv .venv
+          .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+      - run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo install tauri-cli --version 2.5.0 --locked
+      - run: ./scripts/Build-Windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velvet-windows-x64
+          path: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error

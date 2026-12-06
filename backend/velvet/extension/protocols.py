@@ -1,0 +1,9 @@
+from typing import Protocol
+
+from ..personas.models import Persona
+
+
+class PersonaStoreProtocol(Protocol):
+    def list(self) -> list[Persona]: ...
+    def get(self, persona_id: str) -> Persona: ...
+    def save(self, persona: Persona) -> None: ...

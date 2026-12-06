@@ -1,0 +1,15 @@
+{
+  "active": "default",
+  "presets": {
+    "default": {
+      "chat_model_id": "chat_default",
+      "image_model_id": "sdxl_neutral",
+      "keep_alive": "120s",
+      "width": 832,
+      "height": 1216,
+      "steps": 28,
+      "cfg": 5.5,
+      "reserve_vram_mib": 768
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "llm_models": [
+    {
+      "id": "chat_default",
+      "provider": "ollama",
+      "enabled": false
+    }
+  ],
+  "image_models": [
+    {
+      "id": "sdxl_neutral",
+      "family": "sdxl",
+      "architecture": "checkpoint",
+      "provider": "comfyui",
+      "enabled": false
+    }
+  ]
+}

@@ -66,10 +66,10 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
         run: |
           $Root = 'desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis'
-          $Installer = @(Get-ChildItem $Root -File -Filter '*_x64-setup.exe')
-          if ($Installer.Count -ne 1 -or !(Test-Path "$($Installer[0].FullName).sig")) { throw 'Signed installer pair is missing.' }
+          $Installer = (Get-Item (Join-Path $Root "Velvet_${env:VELVET_RELEASE_VERSION}_x64-setup.exe")).FullName
+          if (!(Test-Path "$Installer.sig")) { throw 'Signed installer pair is missing.' }
           $Notes = Join-Path $env:RUNNER_TEMP 'velvet-release-notes.md'
           $env:RELEASE_NOTES | Set-Content -Encoding utf8NoBOM $Notes
           $Preview = if ($env:CHANNEL -eq 'test') { @('--prerelease') } else { @() }
-          gh release create "v$env:VELVET_RELEASE_VERSION" $Installer[0].FullName "$($Installer[0].FullName).sig" --target "$env:GITHUB_SHA" --notes-file $Notes --title "Velvet $env:VELVET_RELEASE_VERSION" @Preview
+          gh release create "v$env:VELVET_RELEASE_VERSION" $Installer "$Installer.sig" --target "$env:GITHUB_SHA" --notes-file $Notes --title "Velvet $env:VELVET_RELEASE_VERSION" @Preview
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

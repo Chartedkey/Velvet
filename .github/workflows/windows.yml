@@ -54,9 +54,12 @@ jobs:
             velvet-windows-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}-
             velvet-windows-
       - name: Build Windows bundle
+        id: bundle
         env:
           VELVET_UPDATE_PUBLIC_KEY: ${{ vars.VELVET_UPDATE_PUBLIC_KEY }}
         run: |
+          $Version = (Get-Content frontend/package.json | ConvertFrom-Json).version
+          "installer=desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Velvet_${Version}_x64-setup.exe" >> $env:GITHUB_OUTPUT
           $Log = Join-Path $env:RUNNER_TEMP 'velvet-build.log'
           pwsh -NoProfile -File ./scripts/Build-Windows.ps1 2>&1 | Tee-Object $Log
           if ($LASTEXITCODE) {
@@ -86,5 +89,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: velvet-windows-x64
-          path: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          path: ${{ steps.bundle.outputs.installer }}
           if-no-files-found: error

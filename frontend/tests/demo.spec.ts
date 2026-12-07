@@ -117,3 +117,84 @@ test('reference wizard validates uploads and studio reports demo OOM', async ({ 
   await page.getByRole('button', { name: 'Создать демо-иллюстрацию' }).click();
   await expect(page.getByRole('status')).toContainText('сохранена в галерее');
 });
+
+test('advanced persona editor preserves settings and switches isolated profiles', async ({ page }) => {
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  await nav(page, 'Профиль');
+  const prompt = page.getByRole('textbox', { name: 'System Prompt' });
+  await prompt.fill('Обсуждай книги и прогулки.\nГовори спокойно и внимательно.');
+  await page.getByRole('textbox', { name: 'Краткое описание' }).fill('Собеседница из книжного клуба');
+  const profileTabs = page.getByLabel('Разделы профиля');
+  const save = page.getByRole('button', { name: 'Сохранить персонажа' });
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Профиль сохранён');
+  await page.locator('.view-scroll').evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: '../docs/screenshots/persona-personality.png', animations: 'disabled' });
+
+  await profileTabs.getByRole('button', { name: 'Внешность' }).click();
+  const appearance = page.getByRole('textbox', { name: 'Appearance Prompt' });
+  await appearance.fill('Взрослый вымышленный персонаж с тёмными волосами');
+  await page.getByRole('textbox', { name: 'Visual Style Prompt' }).fill('Мягкое освещение в книжном кафе');
+  await page.getByLabel('Подтверждаю право использования', { exact: false }).check();
+  await page.getByLabel('Добавить фото').setInputFiles({
+    name: 'fictional.webp', mimeType: 'image/webp', buffer: await readFile('public/portrait.webp'),
+  });
+  await page.getByRole('combobox', { name: 'Аватар', exact: true }).selectOption({ label: 'Референс 1' });
+  await page.getByLabel('Подтверждаю изменения ключевых полей профиля').check();
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Профиль сохранён');
+  await page.locator('.view-scroll').evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: '../docs/screenshots/persona-appearance.png', animations: 'disabled' });
+
+  await profileTabs.getByRole('button', { name: 'Модели' }).click();
+  await page.getByLabel('Языковая модель').selectOption('mock_chat');
+  await page.getByLabel('Графическая модель').selectOption('mock_image');
+  await page.getByLabel('Workflow').selectOption('mock_scene');
+  await page.getByLabel('Temperature').fill('0.4');
+  await page.getByLabel('Context Length').fill('8192');
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Профиль сохранён');
+  await page.locator('.view-scroll').evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: '../docs/screenshots/persona-models.png', animations: 'disabled' });
+
+  await profileTabs.getByRole('button', { name: 'Память' }).click();
+  await page.getByLabel('Использовать память в ответах').uncheck();
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Профиль сохранён');
+  await page.locator('.view-scroll').evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: '../docs/screenshots/persona-memory.png', animations: 'disabled' });
+
+  const select = page.getByLabel('Активный персонаж');
+  const original = await select.inputValue();
+  const downloadEvent = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Экспорт JSON' }).click();
+  const download = await downloadEvent;
+  const exported = await readFile(await download.path());
+  expect(JSON.parse(exported.toString()).system_prompt).toContain('\n');
+  await page.getByRole('button', { name: 'Дублировать' }).click();
+  await expect(page.getByLabel('Активный персонаж').locator('option:checked')).toHaveText('Алиса (копия)');
+  await nav(page, 'Память');
+  await expect(page.getByText('Нет записей в этой категории')).toBeVisible();
+  await nav(page, 'Профиль');
+  await page.getByLabel('Активный персонаж').selectOption(original);
+  await expect(prompt).toHaveValue('Обсуждай книги и прогулки.\nГовори спокойно и внимательно.');
+
+  await page.getByLabel('Импорт JSON').setInputFiles({
+    name: 'persona.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...JSON.parse(exported.toString()), name: 'Мира', chat_model_id: 'missing_chat' })),
+  });
+  await expect(page.getByLabel('Активный персонаж').locator('option:checked')).toHaveText('Мира');
+  await profileTabs.getByRole('button', { name: 'Модели' }).click();
+  await expect(page.getByRole('alert')).toContainText('Отсутствует в реестре');
+  await page.reload();
+  await nav(page, 'Профиль');
+  await profileTabs.getByRole('button', { name: 'Модели' }).click();
+  await expect(page.getByLabel('Context Length')).toHaveValue('8192');
+  await expect(page.getByLabel('Активный персонаж').locator('option:checked')).toHaveText('Мира');
+  await page.getByRole('button', { name: 'Новый персонаж' }).click();
+  await page.getByLabel('Имя нового персонажа').fill('Нина');
+  await page.getByRole('button', { name: 'Создать', exact: true }).click();
+  await expect(page.getByLabel('Активный персонаж').locator('option:checked')).toHaveText('Нина');
+});

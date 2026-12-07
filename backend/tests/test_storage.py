@@ -123,3 +123,27 @@ def test_development_override(tmp_path, monkeypatch):
         status = client.get("/api/v1/storage").json()
         assert status["folders"]["data"] == str(folder)
         assert not status["can_open"]
+
+
+def test_update_backup_contains_latest_state_and_missing_folder_fails(tmp_path):
+    from velvet.storage import backup_before_update
+
+    core = tmp_path / "Velvet" / "Core"
+    core.mkdir(parents=True)
+    layout = prepare_desktop(core, tmp_path / "profile")
+    engine = open_database(layout.folder("data"))
+    with engine.begin() as writer:
+        put(writer, "character", {"id": "active", "name": "Мира"})
+        put(writer, "messages", {"id": "latest", "content": "Проверка резервной копии"})
+        put(writer, "settings", {"id": "local", "panel": False})
+    first = backup_before_update(layout)
+    with closing(sqlite3.connect(first)) as backup:
+        assert backup.execute("select json_extract(data, '$.name') from character").fetchone()[0] == "Мира"
+        assert backup.execute("select json_extract(data, '$.content') from messages").fetchone()[0] == "Проверка резервной копии"
+        assert backup.execute("select json_extract(data, '$.panel') from settings").fetchone()[0] == 0
+    before = layout.folder("backups").rename(layout.root / "BackupsOffline")
+    with pytest.raises(StorageError, match="резервных копий"):
+        backup_before_update(layout)
+    assert (before / first.name).exists()
+    assert (layout.folder("data") / DATABASE).exists()
+    engine.dispose()

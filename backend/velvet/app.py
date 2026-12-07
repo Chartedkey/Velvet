@@ -76,6 +76,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
 
     app = FastAPI(title="Velvet Demo", version=app_version(), lifespan=lifespan)
     app.state.update_gate = UpdateGate()
+    app.state.storage = storage
     prefix = "/api/v1"
 
     @app.exception_handler(HTTPException)

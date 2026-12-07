@@ -1,7 +1,10 @@
 import argparse
 import os
 import socket
+import sqlite3
+import sys
 import webbrowser
+from pathlib import Path
 from threading import Thread
 from time import sleep
 from urllib.error import URLError
@@ -11,11 +14,16 @@ import psutil
 import uvicorn
 
 from .app import create_app
+from .storage import StorageError, control_home, desktop_lease, prepare_desktop
 
 
 class LocalServer(uvicorn.Server):
+    desktop = False
+
     async def startup(self, sockets=None):
         await super().startup(sockets=sockets)
+        if self.started and self.desktop:
+            self.app.state.update_gate.listen(self)
         if self.started and sockets:
             print(f"VELVET_URL=http://127.0.0.1:{sockets[0].getsockname()[1]}", flush=True)
 
@@ -25,14 +33,29 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--parent-pid", type=int)
+    parser.add_argument("--desktop-core", type=Path)
     args = parser.parse_args()
+    if args.desktop_core and "VELVET_DATA_DIR" not in os.environ:
+        home = control_home()
+        try:
+            with desktop_lease(home):
+                run_server(args, prepare_desktop(args.desktop_core, home))
+        except (StorageError, OSError, sqlite3.Error) as error:
+            message = str(error) if isinstance(error, StorageError) else "Не удалось подготовить хранилище Velvet."
+            print("VELVET_STORAGE_ERROR=" + message, flush=True)
+            sys.exit(1)
+    else:
+        run_server(args)
+
+
+def run_server(args, storage=None):
     with socket.socket() as listener:
         if os.name != "nt":
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", args.port))
         port = listener.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        app = create_app()
+        app = create_app(storage=storage)
 
         def open_when_ready():
             for _ in range(80):
@@ -46,6 +69,8 @@ def main():
         if args.open:
             Thread(target=open_when_ready, daemon=True).start()
         server = LocalServer(uvicorn.Config(app, access_log=False))
+        server.app = app
+        server.desktop = args.desktop_core is not None
         if args.parent_pid:
             owner = psutil.Process(args.parent_pid)
 
@@ -56,6 +81,10 @@ def main():
 
             Thread(target=watch_owner, daemon=True).start()
         server.run(sockets=[listener])
+        if not server.started:
+            sys.exit(1)
+        if server.desktop and app.state.update_gate.draining:
+            print("VELVET_STOPPED", flush=True)
 
 
 if __name__ == "__main__":

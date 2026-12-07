@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, Cpu, Download, Heart, ImagePlus, Images, Pin, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import { API, categories, dateLabel, portrait, request } from './api';
 import type { Category, Character, Diagnostics, ImageParams, Job, Media, Memory, MemoryInput, Settings, State } from './api';
@@ -143,6 +143,55 @@ export function MemoryView({ state, mutate }: {
   </div>;
 }
 
+interface StorageStatus {
+  root: string;
+  folders: Partial<Record<string, string>>;
+  free_bytes: number;
+  can_open: boolean;
+}
+
+const storageLabels = {
+  core: 'Каталог приложения', engines: 'Движки', models: 'Модели', data: 'Пользовательские данные',
+  workflows: 'Workflow', backups: 'Резервные копии', cache: 'Кэш', logs: 'Журналы',
+} as const;
+
+function StorageSettings() {
+  const [storage, setStorage] = useState<StorageStatus | null>(null);
+  const [error, setError] = useState('');
+  function refresh() {
+    setError('');
+    void request<StorageStatus>('/storage').then(setStorage).catch(issue => setError(issue.message));
+  }
+  useEffect(refresh, []);
+
+  function open(path: string) {
+    setError('');
+    void request(path, 'POST').catch(issue => setError(issue.message));
+  }
+
+  return <section className="surface form-section">
+    <div className="section-title"><h2>Хранилище</h2><button className="button subtle small" onClick={refresh}>Обновить сведения</button></div>
+    {error && <p className="error" role="alert">{error}</p>}
+    {storage && <dl className="diagnostics storage-paths">
+      <dt>Корневая папка Velvet</dt><dd>{storage.root}</dd>
+      {Object.entries(storageLabels).map(([key, label]) => {
+        const path = storage.folders[key];
+        return path ? <div className="storage-row" key={key}>
+          <dt>{label}</dt><dd><span>{path}</span>
+            {storage.can_open && <button className="button subtle small" aria-label={'Открыть в проводнике: ' + label}
+              onClick={() => open('/storage/open/' + key)}>Открыть</button>}
+          </dd>
+        </div> : null;
+      })}
+      <dt>Свободное место на диске</dt><dd>{(storage.free_bytes / 1024 ** 3).toFixed(1)} ГиБ</dd>
+    </dl>}
+    {storage?.can_open && <div className="actions">
+      <button className="button subtle" onClick={() => open('/storage/open/root')}>Открыть корневую папку</button>
+      <button className="button primary" onClick={() => open('/desktop/updates')}>Обновления Velvet</button>
+    </div>}
+  </section>;
+}
+
 export function SettingsView({ state, save, reset }: { state: State; save: (settings: Settings) => void; reset: () => void }) {
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [busy, setBusy] = useState(false);
@@ -157,6 +206,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
   }
   return <div className="view-scroll">
     <Heading title="Настройки" subtitle="Локальные данные, движки и аппаратный профиль." />
+    <StorageSettings />
     <section className="surface form-section">
       <h2><Cpu size={18} /> Производительность</h2>
       <div className="form-grid">

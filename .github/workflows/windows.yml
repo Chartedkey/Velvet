@@ -23,6 +23,7 @@ jobs:
           .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
       - run: rustup target add x86_64-pc-windows-msvc
       - run: ./scripts/Build-Windows.ps1
+      - run: ./scripts/Test-WindowsStorage.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: velvet-windows-x64

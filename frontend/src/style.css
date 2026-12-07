@@ -223,3 +223,7 @@ input[type=range] { width: 100%; }
 .persona-import:has(input:disabled) { opacity: .48; }
 .avatar-editor { display: flex; align-items: center; gap: 15px; }
 .avatar-editor img { width: 76px; height: 76px; border-radius: 12px; object-position: center 32%; }
+
+.storage-row { display: contents; }
+.storage-row dd { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.storage-paths dd button { flex-shrink: 0; }

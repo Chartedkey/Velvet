@@ -140,7 +140,8 @@ class ModelRegistry(StrictModel):
         raise KeyError(model_id)
 
 
-def load_registry(bundled: Path | None = None, user: Path | None = None) -> ModelRegistry:
+def load_registry(bundled: Path | None = None, user: Path | None = None, *,
+                  workflow_root: Path | None = None, model_root: Path | None = None) -> ModelRegistry:
     bundled = bundled or bundled_root()
     user = user or user_root()
     base = ModelRegistry.model_validate(read_json(bundled / "models_registry.json"))
@@ -148,17 +149,20 @@ def load_registry(bundled: Path | None = None, user: Path | None = None) -> Mode
     additional = ModelRegistry.model_validate(read_json(path)) if path.exists() else ModelRegistry()
     if any(work.demo for work in additional.workflows):
         raise ValueError("Demo workflows are bundled only")
-    for registry, parent in ((base, bundled), (additional, user)):
+    for registry, workflows, models in (
+        (base, bundled / "workflows", bundled / "models"),
+        (additional, workflow_root or user / "workflows", model_root or user / "models"),
+    ):
         specs = [model.workflow for model in registry.image_models] + [work.spec for work in registry.workflows]
         for spec in specs:
             if spec:
-                local_path(parent / "workflows", spec.path)
+                local_path(workflows, spec.path)
         for model in registry.image_models:
             for component in model.components.model_dump(exclude={"additional"}).values():
                 if component:
-                    local_path(parent / "models", component)
+                    local_path(models, component)
             for component in model.components.additional.values():
-                local_path(parent / "models", component)
+                local_path(models, component)
         if any(m.enabled and (m.provider != "mock" or registry is additional)
                for m in registry.llm_models + registry.image_models):
             raise ValueError("Real model activation is deferred to M2.0.2")

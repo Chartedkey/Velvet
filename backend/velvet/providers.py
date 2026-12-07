@@ -5,6 +5,8 @@ from typing import Protocol
 
 import psutil
 
+from .version import app_version
+
 PROFILES = {
     "eco": {"chunks": 12, "image_mib": 512, "label": "Экономный"},
     "balanced": {"chunks": 20, "image_mib": 1024, "label": "Сбалансированный"},
@@ -68,7 +70,7 @@ def diagnostics(folder):
     memory = psutil.virtual_memory()
     disk = shutil.disk_usage(folder)
     return {
-        "version": "0.1.0", "gpu": gpu_status(), "ram_total": memory.total, "ram_free": memory.available,
+        "version": app_version(), "gpu": gpu_status(), "ram_total": memory.total, "ram_free": memory.available,
         "disk_free": disk.free, "data_path": str(folder), "target": TARGET, "cuda": "Совместимость не проверялась",
         "engines": {"chat": "Mock", "image": "Mock", "ollama": "Не подключён", "comfyui": "Не подключён"},
     }

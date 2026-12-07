@@ -1,0 +1,72 @@
+name: Velvet signed Windows release
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        required: true
+        type: choice
+        options: [stable, test]
+      notes:
+        description: Release notes shown in the updater
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: velvet-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    environment: velvet-releases
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate release version
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $Version = (Get-Content frontend/package.json | ConvertFrom-Json).version
+          $Expected = if ($env:CHANNEL -eq 'stable') { '^\d+\.\d+\.\d+$' } else { '^\d+\.\d+\.\d+-test\.[1-9]\d*$' }
+          if ($Version -notmatch $Expected) { throw 'Application version does not match the selected release channel.' }
+          gh release view "v$Version" *> $null
+          if ($LASTEXITCODE -eq 0) { throw "Release v$Version already exists." }
+          "VELVET_RELEASE_VERSION=$Version" >> $env:GITHUB_ENV
+      - run: |
+          py -3.12 -m venv .venv
+          .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+          rustup target add x86_64-pc-windows-msvc
+      - name: Build signed NSIS package
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VELVET_UPDATE_PUBLIC_KEY: ${{ vars.VELVET_UPDATE_PUBLIC_KEY }}
+          VELVET_UPDATE_BASE_URL: ${{ vars.VELVET_UPDATE_BASE_URL }}
+        run: ./scripts/Build-Windows.ps1 -SignedRelease
+      - name: Publish to the existing private repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          $Root = 'desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis'
+          $Installer = @(Get-ChildItem $Root -File -Filter '*_x64-setup.exe')
+          if ($Installer.Count -ne 1 -or !(Test-Path "$($Installer[0].FullName).sig")) { throw 'Signed installer pair is missing.' }
+          $Private = gh api "repos/$env:GITHUB_REPOSITORY" --jq .private
+          if ($LASTEXITCODE -or $Private -ne 'true') { throw 'Release requires the private Velvet repository.' }
+          $Notes = Join-Path $env:RUNNER_TEMP 'velvet-release-notes.md'
+          $env:RELEASE_NOTES | Set-Content -Encoding utf8NoBOM $Notes
+          $Preview = if ($env:CHANNEL -eq 'test') { @('--prerelease') } else { @() }
+          gh release create "v$env:VELVET_RELEASE_VERSION" $Installer[0].FullName "$($Installer[0].FullName).sig" --target "$env:GITHUB_SHA" --notes-file $Notes --title "Velvet $env:VELVET_RELEASE_VERSION" @Preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

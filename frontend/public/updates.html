@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Velvet · Обновления</title>
+  <link rel="stylesheet" href="/updates.css">
+  <script defer src="/updates.js"></script>
+</head>
+<body><main>
+  <h1>Обновления Velvet</h1>
+  <dl><dt>Установленная версия</dt><dd id="installed">—</dd><dt>Доступная версия</dt><dd id="available">—</dd></dl>
+  <p id="status" role="status">Загрузка настроек…</p>
+  <p id="error" role="alert" hidden></p>
+  <progress id="progress" aria-label="Скачивание пакета" hidden></progress>
+  <section id="notes-section" hidden><h2>Что нового</h2><p id="notes"></p></section>
+  <div class="actions">
+    <button id="check" disabled>Проверить обновления</button>
+    <button id="install" disabled>Скачать и установить</button>
+  </div>
+  <form id="settings" hidden>
+    <label for="channel">Канал</label>
+    <select id="channel"><option value="stable">Стабильный</option><option value="test">Тестовый</option></select>
+    <label for="token">Код доступа к обновлениям</label>
+    <input id="token" type="password" maxlength="256" placeholder="Оставьте пустым, чтобы сохранить текущий код" autocomplete="off">
+    <button id="save">Сохранить</button>
+  </form>
+</main></body>
+</html>

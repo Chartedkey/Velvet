@@ -1,0 +1,31 @@
+:root {
+  color-scheme: dark;
+  color: #f4edf6;
+  background: #18141d;
+  font: 15px/1.5 "Segoe UI", sans-serif;
+}
+main { max-width: 580px; margin: auto; padding: 22px; }
+h1 { margin: 0 0 18px; font: 2rem Georgia, serif; }
+h2 { font-size: 1rem; }
+dl { display: grid; grid-template-columns: 2fr 1fr; gap: 6px; margin-bottom: 15px; }
+dt { color: #cabbce; }
+dd { margin: 0; }
+button, select, input {
+  font: inherit;
+  color: inherit;
+  background: #2c2333;
+  border: 1px solid #6f577b;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+button { cursor: pointer; }
+button:disabled { opacity: .46; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #e8bcff; }
+#install { background: #644581; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+form { display: grid; gap: 7px; border-top: 1px solid #47364e; margin-top: 22px; padding-top: 16px; }
+form button { justify-self: start; }
+[hidden] { display: none; }
+#error { color: #f5a9bb; }
+#notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+progress { width: 100%; margin-bottom: 10px; accent-color: #bf91d9; }

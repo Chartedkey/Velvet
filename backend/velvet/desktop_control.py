@@ -1,10 +1,12 @@
 """A private stdin control channel for graceful desktop updates."""
 import asyncio
+import sqlite3
 import sys
 from threading import Thread
 
 from .db import records
 from .jobs import ACTIVE
+from .storage import StorageError, backup_before_update
 
 
 class UpdateGate:
@@ -24,16 +26,27 @@ class UpdateGate:
     def listen(self, server):
         loop = asyncio.get_running_loop()
 
-        def prepare():
-            if self.request_shutdown(server.app.state.engine):
-                print("VELVET_UPDATE=ready", flush=True)
-                server.should_exit = True
-            else:
+        async def prepare():
+            if not self.request_shutdown(server.app.state.engine):
                 print("VELVET_UPDATE=busy", flush=True)
+                return
+            try:
+                if server.app.state.storage is None:
+                    raise StorageError("Для обновления требуется установленный Velvet.")
+                await asyncio.to_thread(backup_before_update, server.app.state.storage)
+            except (StorageError, OSError, sqlite3.Error):
+                self.draining = False
+                print("VELVET_UPDATE=backup-error", flush=True)
+                return
+            print("VELVET_UPDATE=ready", flush=True)
+            server.should_exit = True
+
+        def schedule():
+            asyncio.create_task(prepare())
 
         def read_commands():
             for line in sys.stdin:
                 if line.strip() == "prepare-update":
-                    loop.call_soon_threadsafe(prepare)
+                    loop.call_soon_threadsafe(schedule)
 
         Thread(target=read_commands, daemon=True).start()

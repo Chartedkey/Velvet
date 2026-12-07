@@ -94,6 +94,8 @@ pub fn start(app: &AppHandle) {
                         state.result(Err(
                             "Дождитесь завершения активных задач и повторите обновление.",
                         ));
+                    } else if line == "VELVET_UPDATE=backup-error" {
+                        state.result(Err("Не удалось создать резервную копию. Проверьте доступ и место в папке Backups."));
                     } else if line == "VELVET_STOPPED" {
                         stopped = true;
                     } else if line == "VELVET_OPEN_UPDATES" {
@@ -139,7 +141,7 @@ pub async fn stop_for_update(app: &AppHandle) -> Result<(), &'static str> {
             .map_err(|_| "Управляющий канал сервера недоступен.")?;
         *waiting = Some(send);
     }
-    match timeout(Duration::from_secs(30), receive).await {
+    match timeout(Duration::from_secs(300), receive).await {
         Ok(Ok(result)) => result,
         _ => {
             state.halt.lock().unwrap().take();

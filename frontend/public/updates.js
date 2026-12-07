@@ -15,6 +15,11 @@ async function refresh() {
   element('install').disabled = busy || !available;
   element('settings').hidden = !status.configured;
   element('save').disabled = busy;
+  element('remove').disabled = busy;
+  element('remove').hidden = !status.has_token;
+  element('token-state').textContent = status.has_token
+    ? 'GitHub Token сохранён в диспетчере учётных данных Windows.'
+    : 'В публичном репозитории токен не требуется.';
   const progress = element('progress');
   progress.hidden = status.phase !== 'downloading';
   if (status.total) {
@@ -23,6 +28,7 @@ async function refresh() {
   } else progress.removeAttribute('value');
   if (!element('channel').dataset.loaded) {
     element('channel').value = status.channel;
+    element('automatic').checked = status.automatic;
     element('channel').dataset.loaded = 'true';
   }
 }
@@ -49,11 +55,18 @@ if (invoke) {
     event.preventDefault();
     void action(async () => {
       const field = element('token');
-      await invoke('configure_updates', { channel: element('channel').value, token: field.value || null });
+      await invoke('configure_updates', {
+        channel: element('channel').value, automatic: element('automatic').checked, token: field.value.trim() || null,
+      });
       field.value = '';
       await invoke('check_now');
     });
   });
+  element('remove').addEventListener('click', () => void action(async () => {
+    await invoke('remove_token');
+    element('token').value = '';
+    await invoke('check_now');
+  }));
   void action(refresh);
   setInterval(() => { void refresh().catch(() => {}); }, 500);
 } else {

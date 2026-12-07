@@ -21,9 +21,14 @@
   <form id="settings" hidden>
     <label for="channel">Канал</label>
     <select id="channel"><option value="stable">Стабильный</option><option value="test">Тестовый</option></select>
-    <label for="token">Код доступа к обновлениям</label>
+    <label class="check" for="automatic"><input id="automatic" type="checkbox"> Проверять обновления при запуске</label>
+    <p id="token-state"></p>
+    <label for="token">GitHub Token (для приватного репозитория)</label>
     <input id="token" type="password" maxlength="256" placeholder="Оставьте пустым, чтобы сохранить текущий код" autocomplete="off">
-    <button id="save">Сохранить</button>
+    <div class="actions">
+      <button id="save">Сохранить</button>
+      <button id="remove" type="button" hidden>Удалить сохранённый токен</button>
+    </div>
   </form>
 </main></body>
 </html>

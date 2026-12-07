@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod github_releases;
 mod updates;
 
 use tauri::{
@@ -49,6 +50,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             updates::update_status,
             updates::configure_updates,
+            updates::remove_token,
             updates::check_now,
             updates::install_update,
         ])

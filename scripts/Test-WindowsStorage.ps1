@@ -82,7 +82,25 @@ engine.dispose()
         if (!(Test-Path "$env:VELVET_TEST_LEGACY/velvet.sqlite3") -or @(Get-ChildItem "$Root/Backups" -Filter 'migration-*.sqlite3').Count -ne 1) {
             throw 'The source and exactly one migration backup must be preserved.'
         }
+        $Backups = Join-Path $Root 'Backups'
+        if ($Attempt -eq 1) {
+            Rename-Item $Backups 'BackupsOffline'
+            try {
+                $Child.StandardInput.WriteLine('prepare-update')
+                if ((Read-ControlLine $Child) -ne 'VELVET_UPDATE=backup-error') {
+                    throw 'Sidecar did not reject an unavailable backup directory.'
+                }
+                if ((Invoke-RestMethod "$Url/api/v1/health").mode -ne 'mock') {
+                    throw 'Sidecar became unavailable after a failed backup.'
+                }
+            } finally {
+                Rename-Item (Join-Path $Root 'BackupsOffline') 'Backups'
+            }
+        }
         Stop-TestSidecar $Child
+        if (@(Get-ChildItem $Backups -Filter 'update-*.sqlite3').Count -ne $Attempt) {
+            throw 'Sidecar did not preserve a new update backup before shutdown.'
+        }
         $Child.Dispose()
         $Child = $null
     }

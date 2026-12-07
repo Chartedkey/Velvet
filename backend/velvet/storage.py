@@ -139,6 +139,26 @@ def snapshot_database(source: Path, destination: Path) -> None:
     verify_database(destination)
 
 
+def backup_before_update(layout: Storage) -> Path:
+    source = layout.folder("data") / DATABASE
+    backups = layout.folder("backups")
+    validate_directory(backups, layout.root)
+    if not source.is_file() or source.is_symlink() or not backups.is_dir() or not source.resolve().is_relative_to(layout.root):
+        raise StorageError("База или папка резервных копий недоступна.")
+    wal = source.with_name(DATABASE + "-wal")
+    required = MIN_FREE + source.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+    if shutil.disk_usage(backups).free < required:
+        raise StorageError("Недостаточно места для резервной копии.")
+    with TemporaryDirectory(prefix=".update-backup-", dir=backups) as directory:
+        snapshot = Path(directory) / DATABASE
+        with freeze_database(source):
+            snapshot_database(source, snapshot)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        completed = backups / f"update-{stamp}.sqlite3"
+        snapshot.replace(completed)
+        return completed
+
+
 def load_pointer(home: Path) -> Storage | None:
     pointer = home / "storage.json"
     if not pointer.exists():

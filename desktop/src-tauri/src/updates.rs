@@ -1,13 +1,17 @@
-use crate::{backend, trusted_local};
+use crate::{
+    backend,
+    github_releases::{GitHub, Package},
+    trusted_local,
+};
 use serde::Serialize;
-use std::{sync::Mutex, time::Duration};
+use std::sync::Mutex;
+#[cfg(all(test, windows))]
+use std::time::Duration;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
-use tauri_plugin_updater::{Update, UpdaterExt};
-use url::Url;
+use tauri_plugin_updater::UpdaterExt;
 
-const BASE: Option<&str> = option_env!("VELVET_UPDATE_BASE_URL");
 const KEY: Option<&str> = option_env!("VELVET_UPDATE_PUBLIC_KEY");
-const NO_FEED: &str = "В этой сборке закрытый канал обновлений не настроен.";
+const NO_FEED: &str = "В этой сборке нет открытого ключа для проверки обновлений.";
 
 #[derive(Default)]
 pub struct UpdaterState(Mutex<Status>);
@@ -16,7 +20,9 @@ struct Status {
     channel: String,
     phase: &'static str,
     message: String,
-    candidate: Option<Update>,
+    candidate: Option<Package>,
+    automatic: bool,
+    has_token: bool,
     bytes: u64,
     total: Option<u64>,
 }
@@ -28,6 +34,8 @@ impl Default for Status {
             phase: "idle",
             message: String::new(),
             candidate: None,
+            automatic: true,
+            has_token: false,
             bytes: 0,
             total: None,
         }
@@ -51,6 +59,8 @@ pub struct UpdateStatus {
     received: u64,
     total: Option<u64>,
     configured: bool,
+    automatic: bool,
+    has_token: bool,
 }
 
 fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -65,36 +75,8 @@ fn trusted(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-fn endpoint(base: &str, channel: &str) -> Option<Url> {
-    if !matches!(channel, "stable" | "test") {
-        return None;
-    }
-    let url = Url::parse(&format!(
-        "{}/{channel}/windows-x86_64",
-        base.trim_end_matches('/')
-    ))
-    .ok()?;
-    (url.scheme() == "https"
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none())
-    .then_some(url)
-}
-
-fn same_origin(base: &Url, package: &Url) -> bool {
-    base.origin() == package.origin()
-        && package.username().is_empty()
-        && package.password().is_none()
-        && package.query().is_none()
-        && package.fragment().is_none()
-}
-
 fn enabled() -> bool {
-    cfg!(windows)
-        && BASE.and_then(|base| endpoint(base, "stable")).is_some()
-        && KEY.is_some_and(|key| !key.trim().is_empty())
+    cfg!(windows) && KEY.is_some_and(|key| !key.trim().is_empty())
 }
 
 #[cfg(windows)]
@@ -114,19 +96,22 @@ fn read_credential(_: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn write_credentials(channel: &str, token: Option<String>) -> Result<(), String> {
+fn write_credentials(channel: &str, automatic: bool, token: Option<String>) -> Result<(), String> {
     if let Some(token) = token {
-        credential("access")?
+        credential("github-pat")?
             .set_password(&token)
-            .map_err(|_| "Не удалось сохранить код доступа в Windows.".to_owned())?;
+            .map_err(|_| "Не удалось сохранить GitHub Token в Windows.".to_owned())?;
     }
     credential("channel")?
         .set_password(channel)
-        .map_err(|_| "Не удалось сохранить канал обновлений.".to_owned())
+        .map_err(|_| "Не удалось сохранить канал обновлений.".to_owned())?;
+    credential("automatic")?
+        .set_password(if automatic { "on" } else { "off" })
+        .map_err(|_| "Не удалось сохранить автообновление.".to_owned())
 }
 
 #[cfg(not(windows))]
-fn write_credentials(_: &str, _: Option<String>) -> Result<(), String> {
+fn write_credentials(_: &str, _: bool, _: Option<String>) -> Result<(), String> {
     Err(NO_FEED.into())
 }
 
@@ -142,11 +127,11 @@ pub fn update_status(
         available: status
             .candidate
             .as_ref()
-            .map(|candidate| candidate.version.clone()),
+            .map(|candidate| candidate.version.to_string()),
         notes: status
             .candidate
             .as_ref()
-            .and_then(|candidate| candidate.body.clone()),
+            .and_then(|candidate| candidate.notes.clone()),
         channel: status.channel.clone(),
         phase: status.phase,
         message: if enabled() {
@@ -157,6 +142,8 @@ pub fn update_status(
         received: status.bytes,
         total: status.total,
         configured: enabled(),
+        automatic: status.automatic,
+        has_token: status.has_token,
     })
 }
 
@@ -165,6 +152,7 @@ pub fn configure_updates(
     window: WebviewWindow,
     state: State<'_, UpdaterState>,
     channel: String,
+    automatic: bool,
     token: Option<String>,
 ) -> Result<(), String> {
     trusted(&window)?;
@@ -183,9 +171,12 @@ pub fn configure_updates(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     }) {
-        return Err("Проверьте код доступа к обновлениям.".into());
+        return Err("Проверьте формат GitHub Token.".into());
     }
-    write_credentials(&channel, token)?;
+    let supplied_token = token.is_some();
+    write_credentials(&channel, automatic, token)?;
+    status.has_token |= supplied_token;
+    status.automatic = automatic;
     status.channel = channel;
     status.candidate = None;
     status.phase = "idle";
@@ -193,16 +184,44 @@ pub fn configure_updates(
     Ok(())
 }
 
+#[tauri::command]
+pub fn remove_token(window: WebviewWindow, state: State<'_, UpdaterState>) -> Result<(), String> {
+    trusted(&window)?;
+    let mut status = state.0.lock().unwrap();
+    if status.busy() {
+        return Err("Дождитесь окончания операции.".into());
+    }
+    #[cfg(windows)]
+    match credential("github-pat")?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(_) => return Err("Не удалось удалить токен из Windows.".into()),
+    }
+    status.candidate = None;
+    status.phase = "idle";
+    status.has_token = false;
+    status.message = "GitHub Token удалён.".into();
+    Ok(())
+}
+
 pub fn check_on_start(app: AppHandle) {
     if !enabled() {
         return;
     }
-    if let Some(channel) =
-        read_credential("channel").filter(|value| matches!(value.as_str(), "stable" | "test"))
+    let automatic = read_credential("automatic").as_deref() != Some("off");
     {
-        app.state::<UpdaterState>().0.lock().unwrap().channel = channel;
+        let state = app.state::<UpdaterState>();
+        let mut status = state.0.lock().unwrap();
+        status.automatic = automatic;
+        status.has_token = read_credential("github-pat").is_some();
+        if let Some(channel) =
+            read_credential("channel").filter(|value| matches!(value.as_str(), "stable" | "test"))
+        {
+            status.channel = channel;
+        }
     }
-    let _ = check(app);
+    if automatic {
+        let _ = check(app);
+    }
 }
 
 #[tauri::command]
@@ -221,17 +240,20 @@ fn check(app: AppHandle) -> Result<(), String> {
         if status.busy() {
             return Err("Дождитесь окончания операции.".into());
         }
-        let Some(token) = read_credential("access") else {
-            status.message = "Введите код доступа для проверки обновлений.".into();
-            return Ok(());
-        };
         status.phase = "checking";
-        status.message = "Проверяем обновления…".into();
+        status.message = "Проверяем GitHub Releases…".into();
         status.candidate = None;
-        (status.channel.clone(), token)
+        (status.channel.clone(), read_credential("github-pat"))
     };
     tauri::async_runtime::spawn(async move {
-        let result = fetch_update(&app, &channel, &token).await;
+        let result = match GitHub::new() {
+            Ok(github) => {
+                github
+                    .check(&channel, &app.package_info().version, token.as_deref())
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         let shared = app.state::<UpdaterState>();
         let mut status = shared.0.lock().unwrap();
         match result {
@@ -252,38 +274,6 @@ fn check(app: AppHandle) -> Result<(), String> {
         }
     });
     Ok(())
-}
-
-async fn fetch_update(
-    app: &AppHandle,
-    channel: &str,
-    token: &str,
-) -> Result<Option<Update>, &'static str> {
-    let url = BASE
-        .and_then(|base| endpoint(base, channel))
-        .ok_or(NO_FEED)?;
-    let connection_error = "Не удалось проверить обновления. Проверьте код доступа и соединение.";
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![url.clone()])
-        .map_err(|_| NO_FEED)?
-        .pubkey(KEY.ok_or(NO_FEED)?.trim())
-        .header("Authorization", format!("Bearer {token}"))
-        .map_err(|_| connection_error)?
-        .timeout(Duration::from_secs(60))
-        .configure_client(|client| client.redirect(reqwest::redirect::Policy::none()))
-        .build()
-        .map_err(|_| connection_error)?;
-    let candidate = updater.check().await.map_err(|_| connection_error)?;
-    if let Some(update) = &candidate {
-        if !same_origin(&url, &update.download_url) {
-            return Err("Адрес пакета не принадлежит серверу обновлений.");
-        }
-        if update.signature.trim().is_empty() {
-            return Err("Подпись пакета отсутствует.");
-        }
-    }
-    Ok(candidate)
 }
 
 #[tauri::command]
@@ -318,19 +308,34 @@ pub fn install_update(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-async fn perform_install(app: &AppHandle, update: Update) -> Result<(), &'static str> {
+async fn perform_install(app: &AppHandle, package: Package) -> Result<(), &'static str> {
     let shared = app.state::<UpdaterState>();
-    let bytes = update
-        .download(
-            |size, total| {
-                let mut status = shared.0.lock().unwrap();
-                status.bytes += size as u64;
-                status.total = total;
-            },
-            || {},
-        )
-        .await
-        .map_err(|_| "Не удалось загрузить пакет или подтвердить его подпись.")?;
+    let github = GitHub::new()?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![github.release_endpoint()])
+        .map_err(|_| NO_FEED)?
+        .pubkey(KEY.ok_or(NO_FEED)?.trim())
+        .build()
+        .map_err(|_| NO_FEED)?;
+    let update = updater
+        .restore_update(serde_json::json!({
+            "version": package.version.to_string(), "notes": package.notes,
+            "url": package.url.as_str(), "signature": package.signature,
+        }))
+        .map_err(|_| "Некорректные данные обновления.")?
+        .ok_or("Релиз больше не является обновлением.")?;
+    let token = read_credential("github-pat");
+    let bytes = github
+        .download(&package, token.as_deref(), |size, total| {
+            let mut status = shared.0.lock().unwrap();
+            status.bytes += size as u64;
+            status.total = Some(total);
+        })
+        .await?;
+    update
+        .verify(&bytes)
+        .map_err(|_| "Не удалось подтвердить подпись пакета.")?;
     {
         let mut status = shared.0.lock().unwrap();
         status.phase = "installing";
@@ -342,30 +347,6 @@ async fn perform_install(app: &AppHandle, update: Update) -> Result<(), &'static
         return Err("Установка не запустилась. Velvet снова запускает локальный сервер.");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{endpoint, same_origin};
-    use url::Url;
-
-    #[test]
-    fn only_https_channels_and_same_origin_packages() {
-        let base = "https://updates.example.org";
-        let stable = endpoint(base, "stable").unwrap();
-        assert_eq!(stable.path(), "/stable/windows-x86_64");
-        assert!(endpoint(base, "test").is_some());
-        assert!(endpoint(base, "../secrets").is_none());
-        assert!(endpoint("http://updates.example.org", "stable").is_none());
-        assert!(same_origin(
-            &stable,
-            &Url::parse("https://updates.example.org/assets/12").unwrap()
-        ));
-        assert!(!same_origin(
-            &stable,
-            &Url::parse("https://other.example.org/assets/12").unwrap()
-        ));
-    }
 }
 
 #[cfg(all(test, windows))]

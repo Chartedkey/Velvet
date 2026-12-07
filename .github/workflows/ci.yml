@@ -3,8 +3,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 permissions:
   contents: read
+
+concurrency:
+  group: velvet-fast-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   demo:
@@ -24,7 +29,6 @@ jobs:
       - run: pip install -r backend/requirements-dev.txt
       - run: ruff check backend scripts
       - run: PYTHONPATH=backend pytest -q backend/tests
-      - run: node --test scripts/update-gateway/worker.test.mjs
       - run: npm ci
         working-directory: frontend
       - run: npm run lint && npm run build

@@ -75,12 +75,8 @@ try {
     }
     $BundleConfig = @()
     if ($SignedRelease) {
-        foreach ($Required in @('TAURI_SIGNING_PRIVATE_KEY', 'VELVET_UPDATE_PUBLIC_KEY', 'VELVET_UPDATE_BASE_URL')) {
+        foreach ($Required in @('TAURI_SIGNING_PRIVATE_KEY', 'VELVET_UPDATE_PUBLIC_KEY')) {
             if (![Environment]::GetEnvironmentVariable($Required)) { throw "Missing $Required" }
-        }
-        $Feed = [uri]$env:VELVET_UPDATE_BASE_URL
-        if (!$Feed.IsAbsoluteUri -or $Feed.Scheme -ne 'https' -or $Feed.UserInfo -or $Feed.Query -or $Feed.Fragment) {
-            throw 'VELVET_UPDATE_BASE_URL must be an HTTPS base URL.'
         }
         $Overlay = Join-Path $PWD 'target/release-updater.json'
         @{

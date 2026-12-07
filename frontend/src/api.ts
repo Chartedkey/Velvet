@@ -22,6 +22,8 @@ export type Traits = Record<Trait, number>;
 export const neutral = Object.fromEntries(Object.keys(traitLabels).map(key => [key, 50])) as Traits;
 
 export interface Character {
+  persona_id?: string;
+  avatar_reference_id?: string | null;
   name: string; age: number; style: string; appearance: string; biography: string;
   interests: string; personality: string; speech: string; relationship: string;
   greeting: string; traits: Traits; references: string[]; confirmed?: boolean;
@@ -88,7 +90,8 @@ export interface Diagnostics {
 }
 
 export function portrait(character?: Character | null) {
-  return character?.references[0] ? API + '/references/' + character.references[0] : '/portrait.webp';
+  const reference = character?.avatar_reference_id || character?.references[0];
+  return reference ? API + '/references/' + encodeURIComponent(reference) : '/portrait.webp';
 }
 
 export function dateLabel(iso: string) {

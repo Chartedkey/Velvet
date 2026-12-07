@@ -65,7 +65,7 @@ try {
         node $TauriCli signer sign --private-key-path "$Fixture/ephemeral.key" --app-version 9.0.1 "$Fixture/package.bin" | Out-Null
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         $env:VELVET_CI_SIGNATURE_FIXTURE = $Fixture
-        cargo test --release --locked --target $Target
+        cargo test --release --locked --target $Target -- --nocapture --test-threads=1
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     } finally {
         Remove-Item Env:VELVET_CI_SIGNATURE_FIXTURE -ErrorAction SilentlyContinue

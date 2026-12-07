@@ -2,14 +2,17 @@
   "active": "default",
   "presets": {
     "default": {
-      "chat_model_id": "chat_default",
-      "image_model_id": "sdxl_neutral",
+      "chat_model_id": "mock_chat",
+      "image_model_id": "mock_image",
       "keep_alive": "120s",
       "width": 832,
       "height": 1216,
       "steps": 28,
       "cfg": 5.5,
-      "reserve_vram_mib": 768
+      "reserve_vram_mib": 768,
+      "workflow_id": "mock_scene",
+      "temperature": 0.7,
+      "context_length": 4096
     }
   }
 }

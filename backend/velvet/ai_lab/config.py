@@ -1,6 +1,7 @@
 """Read-only bundled settings and local user configuration."""
 import json
 import os
+import sys
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 
@@ -12,7 +13,7 @@ class StrictModel(BaseModel):
 
 
 def bundled_root() -> Path:
-    return Path(__file__).resolve().parents[3] / "config"
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3])) / "config"
 
 
 def user_root() -> Path:
@@ -22,15 +23,20 @@ def user_root() -> Path:
     return base / "Velvet"
 
 
-def local_path(root: Path, relative: str) -> Path:
+def relative_path(relative: str) -> str:
     windows = PureWindowsPath(relative)
-    candidate = Path(relative)
-    if not relative or windows.anchor or candidate.is_absolute():
-        raise ValueError("Expected a relative path")
-    if ".." in windows.parts or ".." in candidate.parts:
-        raise ValueError("Path traversal")
-    if any(":" in part for part in windows.parts):
-        raise ValueError("Invalid path")
+    if not windows.parts or windows.anchor or ".." in windows.parts:
+        raise ValueError("Expected a relative path inside the configuration directory")
+    for part in windows.parts:
+        if part.endswith((" ", ".")) or any(char in part for char in ':<>|?*"\x00'):
+            raise ValueError("Invalid path")
+        if PureWindowsPath(part).is_reserved():
+            raise ValueError("Reserved path")
+    return "/".join(windows.parts)
+
+
+def local_path(root: Path, relative: str) -> Path:
+    candidate = Path(relative_path(relative))
     root = root.resolve()
     result = (root / candidate).resolve()
     if not result.is_relative_to(root) or result == root:

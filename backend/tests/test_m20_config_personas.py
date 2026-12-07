@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from velvet.ai_lab.config import local_path, write_json
-from velvet.ai_lab.presets import load_presets
+from velvet.ai_lab.presets import load_presets, save_presets
 from velvet.ai_lab.registry import ImageModel, ModelRegistry, load_registry
 from velvet.extension.safety import ContentRequest, SafetyBaseline
 from velvet.personas.models import Persona
@@ -15,8 +15,10 @@ def test_registry_and_schema(tmp_path, monkeypatch):
     assert registry.get_model("chat_default").enabled is False
     assert "properties" in ModelRegistry.model_json_schema()
     presets = load_presets(registry, user=tmp_path)
+    assert presets.resolve(registry).chat_model_id == "mock_chat"
+    inactive = save_presets(registry, {"presets": {"default": {"chat_model_id": "chat_default"}}}, user=tmp_path)
     with pytest.raises(ValueError, match="not enabled"):
-        presets.resolve(registry)
+        inactive.resolve(registry)
 
 
 def test_duplicate_ids():
@@ -72,3 +74,24 @@ def test_safety_reject(assessment):
 
 def test_neutral_fixture():
     assert SafetyBaseline.check(ContentRequest(assessment="neutral")).allowed
+
+
+def test_presets_atomic_roundtrip_and_reject_invalid(tmp_path):
+    registry = load_registry(user=tmp_path)
+    before = save_presets(registry, {"presets": {"default": {"temperature": 0.3}}}, user=tmp_path)
+    assert before == load_presets(registry, user=tmp_path)
+    with pytest.raises(KeyError):
+        save_presets(registry, {"presets": {"default": {"chat_model_id": "unknown"}}}, user=tmp_path)
+    assert before == load_presets(registry, user=tmp_path)
+
+
+@pytest.mark.parametrize("architecture,components", [
+    ("checkpoint", {"checkpoint": "weights/model.safetensors"}),
+    ("split-components", {"diffusion_model": "diffusion.safetensors", "text_encoder": "encoder.safetensors", "vae": "vae.safetensors"}),
+    ("distilled", {"checkpoint": "compact.safetensors", "additional": {"decoder": "decoder.safetensors"}}),
+])
+def test_component_architectures_and_path_safety(architecture, components):
+    assert ImageModel(id="model", family="generic", architecture=architecture, components=components)
+    with pytest.raises(ValidationError):
+        ImageModel(id="model", family="generic", architecture=architecture,
+                   components={**components, "additional": {"unsafe": "../unsafe.safetensors"}})

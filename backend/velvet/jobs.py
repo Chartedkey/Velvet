@@ -78,7 +78,7 @@ class Jobs:
                         return
                     self.finish(job_id, "media", {
                         "url": self.provider.illustration(params["prompt"]), "favorite": False,
-                        "parameters": params, "provider": "mock",
+                        "parameters": {key: value for key, value in params.items() if key != "configuration"}, "provider": "mock",
                     })
         except Exception:
             self.update(job_id, status="failed", error={"code": "job_failed", "message": "Демо-задача завершилась ошибкой. Повторите попытку."})
@@ -113,4 +113,4 @@ class Jobs:
 
 
 def public_job(job):
-    return {key: value for key, value in job.items() if key != "params"}
+    return {key: value for key, value in job.items() if key not in {"params", "_persona"}}

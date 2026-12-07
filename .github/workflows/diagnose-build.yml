@@ -1,0 +1,22 @@
+name: Diagnose previous Windows build
+on: pull_request
+permissions:
+  actions: read
+  contents: read
+jobs:
+  report:
+    if: github.head_ref == 'codex/velvet-m2-0-1a'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarize the unsigned build failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run view 47926972801 -R "$GITHUB_REPOSITORY" --log-failed > "$RUNNER_TEMP/unsigned-build.log"
+          python - "$RUNNER_TEMP/unsigned-build.log" <<'PY'
+          import sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text().splitlines()[-45:]
+          message = "\n".join(line.split("\t")[-1] for line in lines)[-8500:]
+          print("::notice title=Unsigned Windows build::" + message.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D"))
+          PY

@@ -22,8 +22,43 @@ jobs:
           py -3.12 -m venv .venv
           .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
       - run: rustup target add x86_64-pc-windows-msvc
-      - run: ./scripts/Build-Windows.ps1
-      - run: ./scripts/Test-WindowsStorage.ps1
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target/release
+            desktop/src-tauri/target/x86_64-pc-windows-msvc/release
+          key: velvet-windows-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: velvet-windows-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}-
+      - name: Build Windows bundle
+        run: |
+          $Log = Join-Path $env:RUNNER_TEMP 'velvet-build.log'
+          pwsh -NoProfile -File ./scripts/Build-Windows.ps1 2>&1 | Tee-Object $Log
+          if ($LASTEXITCODE) {
+              $Code = $LASTEXITCODE
+              $Summary = ((Get-Content $Log -Tail 55) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+              Write-Output "::error title=Windows build::$Summary"
+              exit $Code
+          }
+      - name: Test Windows installation and migration
+        run: |
+          $Log = Join-Path $env:RUNNER_TEMP 'velvet-install.log'
+          pwsh -NoProfile -File ./scripts/Test-WindowsStorage.ps1 2>&1 | Tee-Object $Log
+          if ($LASTEXITCODE) {
+              $Code = $LASTEXITCODE
+              $Summary = ((Get-Content $Log -Tail 30) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+              Write-Output "::error title=Windows installation::$Summary"
+              exit $Code
+          }
+      - uses: actions/cache/save@v4
+        if: always() && steps.rust-cache.outputs.cache-primary-key != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target/release
+            desktop/src-tauri/target/x86_64-pc-windows-msvc/release
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: velvet-windows-x64

@@ -5,10 +5,8 @@ use crate::{
 };
 use serde::Serialize;
 use std::sync::Mutex;
-#[cfg(all(test, windows))]
-use std::time::Duration;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const KEY: Option<&str> = option_env!("VELVET_UPDATE_PUBLIC_KEY");
 const NO_FEED: &str = "В этой сборке нет открытого ключа для проверки обновлений.";
@@ -308,23 +306,35 @@ pub fn install_update(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+fn restore_for_install<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    github: &GitHub,
+    key: &str,
+    manifest: serde_json::Value,
+) -> Result<Update, &'static str> {
+    app.updater_builder()
+        .endpoints(vec![github.release_endpoint()])
+        .map_err(|_| NO_FEED)?
+        .pubkey(key.trim())
+        .build()
+        .map_err(|_| NO_FEED)?
+        .restore_update(manifest)
+        .map_err(|_| "Некорректные данные обновления.")?
+        .ok_or("Релиз больше не является обновлением.")
+}
+
 async fn perform_install(app: &AppHandle, package: Package) -> Result<(), &'static str> {
     let shared = app.state::<UpdaterState>();
     let github = GitHub::new()?;
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![github.release_endpoint()])
-        .map_err(|_| NO_FEED)?
-        .pubkey(KEY.ok_or(NO_FEED)?.trim())
-        .build()
-        .map_err(|_| NO_FEED)?;
-    let update = updater
-        .restore_update(serde_json::json!({
+    let update = restore_for_install(
+        app,
+        &github,
+        KEY.ok_or(NO_FEED)?,
+        serde_json::json!({
             "version": package.version.to_string(), "notes": package.notes,
             "url": package.url.as_str(), "signature": package.signature,
-        }))
-        .map_err(|_| "Некорректные данные обновления.")?
-        .ok_or("Релиз больше не является обновлением.")?;
+        }),
+    )?;
     let token = read_credential("github-pat");
     let bytes = github
         .download(&package, token.as_deref(), |size, total| {
@@ -351,81 +361,37 @@ async fn perform_install(app: &AppHandle, package: Package) -> Result<(), &'stat
 
 #[cfg(all(test, windows))]
 #[test]
-fn official_downloader_rejects_unsigned_and_modified_bytes() {
-    use std::{
-        fs,
-        io::{Read, Write},
-        net::TcpListener,
-    };
+fn official_updater_verifies_restored_package_and_bound_version() {
+    use std::{fs, path::Path};
     use tauri::test::{mock_builder, mock_context, noop_assets};
 
     let fixture = std::env::var("VELVET_CI_SIGNATURE_FIXTURE")
         .expect("Build-Windows prepares the ephemeral signature fixture");
-    let fixture = std::path::Path::new(&fixture);
+    let fixture = Path::new(&fixture);
     let public = fs::read_to_string(fixture.join("ephemeral.key.pub")).unwrap();
     let signature = fs::read_to_string(fixture.join("package.bin.sig")).unwrap();
     let original = fs::read(fixture.join("package.bin")).unwrap();
-
-    let mut context = mock_context(noop_assets());
-    context.config_mut().plugins.0.insert(
-        "updater".into(),
-        serde_json::json!({
-            "pubkey": public.trim(), "requireSignedVersion": true,
-            "dangerousInsecureTransportProtocol": true
-        }),
-    );
     let app = mock_builder()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .build(context)
+        .build(mock_context(noop_assets()))
         .unwrap();
-    tauri::async_runtime::block_on(async {
-        for (announced, signature, bytes, valid) in [
-            ("9.0.1", signature.trim(), original.as_slice(), true),
-            ("9.0.1", "", original.as_slice(), false),
-            (
-                "9.0.1",
-                signature.trim(),
-                b"modified installer".as_slice(),
-                false,
-            ),
-            ("9.0.2", signature.trim(), original.as_slice(), false),
-        ] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let origin = format!("http://{}", listener.local_addr().unwrap());
-            let manifest = serde_json::json!({
-                "version": announced, "url": format!("{origin}/asset"), "signature": signature,
-            })
-            .to_string();
-            let asset = bytes.to_vec();
-            let server = std::thread::spawn(move || {
-                for (body, kind) in [
-                    (manifest.as_bytes(), "application/json"),
-                    (&asset, "application/octet-stream"),
-                ] {
-                    let (mut client, _) = listener.accept().unwrap();
-                    client
-                        .set_read_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    let mut received = [0; 4096];
-                    let _ = client.read(&mut received).unwrap();
-                    write!(client, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-                    client.write_all(body).unwrap();
-                }
-            });
-            let app_update = app
-                .updater_builder()
-                .endpoints(vec![Url::parse(&origin).unwrap()])
-                .unwrap()
-                .timeout(Duration::from_secs(5))
-                .no_proxy()
-                .build()
-                .unwrap()
-                .check()
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(app_update.download(|_, _| {}, || {}).await.is_ok(), valid);
-            server.join().unwrap();
-        }
-    });
+    let github = GitHub::new().unwrap();
+    for (announced, signature, bytes, valid) in [
+        ("9.0.1", signature.trim(), original.as_slice(), true),
+        ("9.0.1", "", original.as_slice(), false),
+        (
+            "9.0.1",
+            signature.trim(),
+            b"modified installer".as_slice(),
+            false,
+        ),
+        ("9.0.2", signature.trim(), original.as_slice(), false),
+    ] {
+        let manifest = serde_json::json!({
+            "version": announced, "url": "https://api.github.com/repos/Chartedkey/Velvet/releases/assets/1",
+            "signature": signature,
+        });
+        let update = restore_for_install(app.handle(), &github, &public, manifest).unwrap();
+        assert_eq!(update.verify(bytes).is_ok(), valid);
+    }
 }

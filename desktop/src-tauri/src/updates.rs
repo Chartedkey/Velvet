@@ -371,9 +371,14 @@ fn official_updater_verifies_restored_package_and_bound_version() {
     let public = fs::read_to_string(fixture.join("ephemeral.key.pub")).unwrap();
     let signature = fs::read_to_string(fixture.join("package.bin.sig")).unwrap();
     let original = fs::read(fixture.join("package.bin")).unwrap();
+    let mut context = mock_context(noop_assets());
+    context.config_mut().plugins.0.insert(
+        "updater".into(),
+        serde_json::json!({ "pubkey": "", "requireSignedVersion": true }),
+    );
     let app = mock_builder()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .build(mock_context(noop_assets()))
+        .build(context)
         .unwrap();
     let github = GitHub::new().unwrap();
     for (announced, signature, bytes, valid) in [

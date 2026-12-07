@@ -58,13 +58,18 @@ impl GitHub {
         if rustls::crypto::CryptoProvider::get_default().is_none() {
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
-        let client = Client::builder()
+        let builder = Client::builder()
             .user_agent("Velvet-Updater")
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|_| OFFLINE)?;
+            .timeout(Duration::from_secs(120));
+        #[cfg(test)]
+        let builder = if api.scheme() == "http" {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let client = builder.build().map_err(|_| OFFLINE)?;
         Ok(Self {
             client,
             api,
@@ -344,6 +349,7 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(5));
                         continue;
                     };
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .unwrap();
@@ -413,7 +419,10 @@ mod tests {
     impl Drop for Mock {
         fn drop(&mut self) {
             self.alive.store(false, Ordering::Relaxed);
-            self.server.take().unwrap().join().unwrap();
+            let result = self.server.take().unwrap().join();
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
         }
     }
 

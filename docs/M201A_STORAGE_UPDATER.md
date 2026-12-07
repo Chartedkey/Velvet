@@ -54,7 +54,7 @@ Velvet/
    ```
 
 4. В GitHub откройте **Settings → Environments**, создайте `velvet-releases` и ограничьте разрешённые для публикации refs. Настройте environment secrets `TAURI_SIGNING_PRIVATE_KEY` (весь текст файла `.key`) и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Настройте environment variables `VELVET_UPDATE_PUBLIC_KEY` (весь текст `.key.pub`) и `VELVET_UPDATE_BASE_URL` (HTTPS-адрес Worker без суффикса канала). Worker PAT в GitHub Actions не нужен.
-5. Через **Actions → Velvet signed Windows release → Run workflow** выберите проверенную ветку, канал и заметки к выпуску. `frontend/package.json` и `desktop/src-tauri/Cargo.toml` должны содержать одинаковую версию. Для стабильного канала используйте `X.Y.Z`, для тестового `X.Y.Z-test.N`. Обновите также lockfiles при смене версии. Workflow публикует только согласованную пару NSIS `.exe` и `.exe.sig` в Releases текущего приватного репозитория.
+5. Когда workflow появится в основной ветке после проверки владельцем, через **Actions → Velvet signed Windows release → Run workflow** выберите проверенную ветку, канал и заметки к выпуску. `frontend/package.json` и `desktop/src-tauri/Cargo.toml` должны содержать одинаковую версию. Для стабильного канала используйте `X.Y.Z`, для тестового `X.Y.Z-test.N`. Обновите также lockfiles при смене версии. Workflow публикует только согласованную пару NSIS `.exe` и `.exe.sig` в Releases текущего приватного репозитория.
 
 ### Приёмка на ПК владельца
 

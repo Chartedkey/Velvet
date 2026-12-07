@@ -239,7 +239,7 @@ fn check(app: AppHandle) -> Result<(), String> {
                 status.candidate = Some(update);
                 status.phase = "available";
                 status.message =
-                    "Доступно подписанное обновление. Подпись проверяется при скачивании.".into();
+                    "Доступно обновление. Подпись будет проверена при скачивании.".into();
             }
             Ok(None) => {
                 status.phase = "current";

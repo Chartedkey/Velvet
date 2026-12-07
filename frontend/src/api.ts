@@ -1,0 +1,104 @@
+export const API = '/api/v1';
+
+export async function request<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const form = body instanceof FormData;
+  const response = await fetch(API + path, {
+    method,
+    headers: body && !form ? { 'Content-Type': 'application/json' } : {},
+    body: form ? body : body ? JSON.stringify(body) : undefined,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || 'Не удалось выполнить операцию.');
+  return result as T;
+}
+
+export const traitLabels = {
+  warmth: 'Теплота', humor: 'Юмор', initiative: 'Инициативность', romance: 'Романтичность',
+  talkative: 'Разговорчивость', seriousness: 'Серьёзность', empathy: 'Эмпатичность',
+  confidence: 'Уверенность', independence: 'Самостоятельность',
+};
+export type Trait = keyof typeof traitLabels;
+export type Traits = Record<Trait, number>;
+export const neutral = Object.fromEntries(Object.keys(traitLabels).map(key => [key, 50])) as Traits;
+
+export interface Character {
+  name: string; age: number; style: string; appearance: string; biography: string;
+  interests: string; personality: string; speech: string; relationship: string;
+  greeting: string; traits: Traits; references: string[]; confirmed?: boolean;
+  version?: number; demo?: boolean;
+}
+
+export const blankCharacter: Character = {
+  name: '', age: 25, style: '', appearance: '', biography: '', interests: '', personality: '',
+  speech: '', relationship: '', greeting: '', traits: neutral, references: [],
+};
+
+export interface Settings {
+  profile: 'eco' | 'balanced' | 'quality';
+  hardware: 'auto' | 'target';
+  panel: boolean;
+}
+
+export interface ImageParams {
+  prompt: string; clothing: string; background: string; lighting: string;
+  style: string; size: string; in_chat: boolean; simulate_oom: boolean;
+}
+
+export const emptyImage: ImageParams = {
+  prompt: '', clothing: '', background: '', lighting: '', style: '', size: '512×768',
+  in_chat: false, simulate_oom: false,
+};
+
+export interface Media {
+  id: string; url: string; favorite: boolean; created_at: string; parameters: ImageParams;
+}
+
+export interface Message {
+  id: string; role: 'assistant' | 'user'; content: string; created_at: string;
+  source?: string; media_id?: string;
+}
+
+export const categories = ['Факты', 'События', 'Предпочтения', 'Отношения', 'Резюме'] as const;
+export type Category = typeof categories[number];
+
+export interface MemoryInput {
+  content: string; category: Category; pinned: boolean; source: string | null;
+}
+
+export interface Memory extends MemoryInput {
+  id: string; status: string; created_at: string;
+}
+
+export interface Job {
+  id: string; kind: 'chat' | 'image'; status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+  text: string; result: string | null; error: { code: string; message: string } | null;
+}
+
+export interface State {
+  character: Character | null; messages: Message[]; media: Media[]; memories: Memory[];
+  references: { id: string }[]; settings: Settings; jobs: Job[];
+  profiles: Record<Settings['profile'], { label: string; chunks: number; image_mib: number }>;
+}
+
+export interface Diagnostics {
+  version: string; ram_total: number; ram_free: number; disk_free: number; data_path: string; cuda: string;
+  gpu: { available: boolean; reason?: string; name?: string; free?: number; total?: number; driver?: string };
+  target: { system: string; cpu: string; gpu: string; vram: number; ram: number };
+  engines: Record<string, string>;
+}
+
+export function portrait(character?: Character | null) {
+  return character?.references[0] ? API + '/references/' + character.references[0] : '/portrait.webp';
+}
+
+export function dateLabel(iso: string) {
+  return new Date(iso).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
+
+export function readDraft<T>(key: string, fallback: T): T {
+  try {
+    return JSON.parse(localStorage.getItem(key) || 'null') as T ?? fallback;
+  } catch {
+    return fallback;
+  }
+}

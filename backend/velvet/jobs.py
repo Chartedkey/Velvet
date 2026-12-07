@@ -1,0 +1,116 @@
+import asyncio
+import json
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from .db import get, put
+from .providers import PROFILES, MockProvider
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def identifier():
+    return f"{stamp()}-{uuid4().hex[:12]}"
+
+
+ACTIVE = {"queued", "running"}
+
+
+class Jobs:
+    def __init__(self, engine):
+        self.engine = engine
+        self.slot = asyncio.Lock()
+        self.tasks = set()
+        self.provider = MockProvider()
+
+    def create(self, connection, kind, params, profile):
+        return put(connection, "jobs", {
+            "id": identifier(), "kind": kind, "params": params, "profile": profile,
+            "status": "queued", "text": "", "result": None, "error": None,
+        })
+
+    def schedule(self, job):
+        task = asyncio.create_task(self.run(job))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def update(self, job_id, **changes):
+        with self.engine.begin() as connection:
+            current = get(connection, "jobs", job_id)
+            if current and current["status"] in ACTIVE:
+                return put(connection, "jobs", {**current, **changes})
+        return None
+
+    async def close(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    async def run(self, job):
+        job_id = job["id"]
+        params = job["params"]
+        try:
+            async with self.slot:
+                if not self.update(job_id, status="running"):
+                    return
+                if job["kind"] == "chat":
+                    words = list(self.provider.reply(params["character"], params["message"], params["memory"]))
+                    output = []
+                    delay = 0.9 / min(len(words), PROFILES[job["profile"]]["chunks"])
+                    for word in words:
+                        await asyncio.sleep(delay)
+                        output.append(word)
+                        if not self.update(job_id, text=" ".join(output)):
+                            return
+                    await asyncio.sleep(0.08)
+                    self.finish(job_id, "messages", {
+                        "role": "assistant", "content": " ".join(output), "source": params["source"],
+                        "supersedes": params.get("supersedes"), "provider": "mock",
+                    })
+                else:
+                    await asyncio.sleep(1.0)
+                    if params["simulate_oom"]:
+                        self.update(job_id, status="failed", error={
+                            "code": "out_of_memory", "message": "Демо: недостаточно VRAM. Уменьшите размер или выберите экономный профиль.",
+                        })
+                        return
+                    self.finish(job_id, "media", {
+                        "url": self.provider.illustration(params["prompt"]), "favorite": False,
+                        "parameters": params, "provider": "mock",
+                    })
+        except Exception:
+            self.update(job_id, status="failed", error={"code": "job_failed", "message": "Демо-задача завершилась ошибкой. Повторите попытку."})
+
+    def finish(self, job_id, collection, result):
+        with self.engine.begin() as connection:
+            current = get(connection, "jobs", job_id)
+            if not current or current["status"] != "running":
+                return
+            result = put(connection, collection, {**result, "id": identifier(), "created_at": stamp()})
+            if collection == "media" and current["params"]["in_chat"]:
+                put(connection, "messages", {
+                    "id": identifier(), "role": "assistant", "content": "Демо-иллюстрация",
+                    "media_id": result["id"], "provider": "mock", "created_at": stamp(),
+                })
+            put(connection, "jobs", {**current, "status": "completed", "result": result["id"]})
+
+    async def events(self, job_id):
+        previous = None
+        while True:
+            with self.engine.connect() as connection:
+                job = get(connection, "jobs", job_id)
+            if job is None:
+                return
+            public = public_job(job)
+            if public != previous:
+                yield f"data: {json.dumps(public, ensure_ascii=False)}\n\n"
+                previous = public
+            if job["status"] not in ACTIVE:
+                return
+            await asyncio.sleep(0.08)
+
+
+def public_job(job):
+    return {key: value for key, value in job.items() if key != "params"}

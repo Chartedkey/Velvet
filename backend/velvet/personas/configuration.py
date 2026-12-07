@@ -3,8 +3,8 @@ from ..ai_lab.presets import load_presets
 from ..ai_lab.registry import ImageModel, LLMModel, load_registry
 
 
-def catalog(user):
-    registry = load_registry(user=user)
+def catalog(user, **paths):
+    registry = load_registry(user=user, **paths)
     presets = load_presets(registry, user=user)
     return registry, presets.presets[presets.active]
 

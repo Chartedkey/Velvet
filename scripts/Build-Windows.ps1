@@ -1,3 +1,4 @@
+param([switch]$SignedRelease)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $Python = Join-Path $PWD '.venv/Scripts/python.exe'
@@ -14,6 +15,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     --distpath $Sidecar --workpath 'desktop/src-tauri/target/pyinstaller' `
     --specpath 'desktop/src-tauri/target' --paths (Join-Path $PWD 'backend') `
     --add-data "$(Join-Path $PWD 'frontend/dist'):frontend/dist" `
+    --add-data "$(Join-Path $PWD 'frontend/package.json'):frontend" `
     --add-data "$(Join-Path $PWD 'backend/alembic'):alembic" `
     --add-data "$(Join-Path $PWD 'config'):config" `
     --collect-submodules uvicorn --collect-data alembic scripts/backend_entry.py
@@ -49,9 +51,41 @@ try {
 
 Push-Location desktop/src-tauri
 try {
-    cargo test --release --locked --target $Target
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    node $TauriCli build --ci --target $Target -- --locked
+    $Fixture = Join-Path ([System.IO.Path]::GetTempPath()) "velvet-signature-$([guid]::NewGuid())"
+    New-Item -ItemType Directory $Fixture | Out-Null
+    $SavedPrivateKey = $env:TAURI_SIGNING_PRIVATE_KEY
+    $SavedPassword = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+    try {
+        Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+        $FixturePassword = [guid]::NewGuid().ToString()
+        $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $FixturePassword
+        node $TauriCli signer generate --ci --password $FixturePassword --write-keys "$Fixture/ephemeral.key" | Out-Null
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        Set-Content -Encoding utf8NoBOM "$Fixture/package.bin" 'Velvet signed test payload'
+        node $TauriCli signer sign --private-key-path "$Fixture/ephemeral.key" --app-version 9.0.1 "$Fixture/package.bin" | Out-Null
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $env:VELVET_CI_SIGNATURE_FIXTURE = $Fixture
+        cargo test --release --locked --target $Target -- --nocapture --test-threads=1
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    } finally {
+        Remove-Item Env:VELVET_CI_SIGNATURE_FIXTURE -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $Fixture
+        $env:TAURI_SIGNING_PRIVATE_KEY = $SavedPrivateKey
+        $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $SavedPassword
+    }
+    $BundleConfig = @()
+    if ($SignedRelease) {
+        foreach ($Required in @('TAURI_SIGNING_PRIVATE_KEY', 'VELVET_UPDATE_PUBLIC_KEY')) {
+            if (![Environment]::GetEnvironmentVariable($Required)) { throw "Missing $Required" }
+        }
+        $Overlay = Join-Path $PWD 'target/release-updater.json'
+        @{
+            bundle = @{ createUpdaterArtifacts = $true }
+            plugins = @{ updater = @{ pubkey = $env:VELVET_UPDATE_PUBLIC_KEY.Trim(); requireSignedVersion = $true } }
+        } | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $Overlay
+        $BundleConfig = @('--config', $Overlay)
+    }
+    node $TauriCli build --ci --target $Target @BundleConfig -- --locked
     exit $LASTEXITCODE
 } finally {
     Pop-Location

@@ -69,7 +69,7 @@ ChatEngine: health/list_models/unload/stream; ImageEngine: health/validate_workf
 Loopback 127.0.0.1, без внешних вызовов; логи только технические метаданные. Не коммитить личные данные, БД, веса, ключи, логи, ZIP.
 
 ## 16. План
-M2.0.1 Config & Personas: registry/presets/Pydantic, пользовательские слои, PersonaStore, редактор профиля, изоляция данных, нейтральные контракты и тесты. M2.0.2 Engines & RM: телеметрия, проверенный нейтральный граф, очередь, адаптеры, тесты. M2.0.3 UI & E2E: health/recover, Mock E2E, LOCAL_ACCEPTANCE.md. Следующий этап только после разрешения владельца.
+M2.0.1 Config & Personas: registry/presets/Pydantic, пользовательские слои, PersonaStore, редактор профиля, изоляция данных, нейтральные контракты и тесты. M2.0.1a — [Storage Manager и обновления через GitHub Releases](M201A_STORAGE_UPDATER.md). M2.0.2 Engines & RM: телеметрия, проверенный нейтральный граф, очередь, адаптеры, тесты. M2.0.3 UI & E2E: health/recover, Mock E2E, LOCAL_ACCEPTANCE.md. Следующий этап только после разрешения владельца.
 
 ## 17. Автоматизированная приёмка
 Mock, без реальных движков/GPU. M2.0.1: unique ID, компоненты, пути, merge/conflicts, персоны round-trip и переоткрытие, обязательные проверки не заменяются, нейтральные fixtures. Не считать тесты маркеров полноценной модерацией.

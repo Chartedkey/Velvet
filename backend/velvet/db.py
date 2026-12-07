@@ -1,10 +1,12 @@
-import os
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, delete, event, func, select
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.engine import URL
+
+from .storage import DATABASE, development_data
 
 metadata = MetaData()
 COLLECTIONS = ("character", "versions", "messages", "memories", "media", "references", "jobs", "settings")
@@ -16,13 +18,12 @@ tables = {
 
 
 def data_path():
-    root = Path(os.getenv("LOCALAPPDATA", Path.home() / ".local" / "share"))
-    return Path(os.getenv("VELVET_DATA_DIR", root / "Velvet" / "data")).resolve()
+    return development_data()
 
 
 def open_database(folder):
     folder.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(f"sqlite:///{(folder / 'velvet.sqlite3').as_posix()}")
+    engine = create_engine(URL.create("sqlite", database=str(folder / DATABASE)))
 
     @event.listens_for(engine, "connect")
     def sqlite_settings(connection, _):

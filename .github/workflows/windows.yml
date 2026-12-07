@@ -1,14 +1,34 @@
 name: Velvet Windows
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 
+concurrency:
+  group: velvet-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  requested:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.request.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: request
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || git log -1 --format=%B | grep -Fxq '[windows-build]'; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+
   tauri:
+    needs: requested
+    if: needs.requested.outputs.build == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,9 +42,52 @@ jobs:
           py -3.12 -m venv .venv
           .venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
       - run: rustup target add x86_64-pc-windows-msvc
-      - run: ./scripts/Build-Windows.ps1
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target/release
+            desktop/src-tauri/target/x86_64-pc-windows-msvc/release
+          key: velvet-windows-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            velvet-windows-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}-
+            velvet-windows-
+      - name: Build Windows bundle
+        id: bundle
+        env:
+          VELVET_UPDATE_PUBLIC_KEY: ${{ vars.VELVET_UPDATE_PUBLIC_KEY }}
+        run: |
+          $Version = (Get-Content frontend/package.json | ConvertFrom-Json).version
+          "installer=desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Velvet_${Version}_x64-setup.exe" >> $env:GITHUB_OUTPUT
+          $Log = Join-Path $env:RUNNER_TEMP 'velvet-build.log'
+          pwsh -NoProfile -File ./scripts/Build-Windows.ps1 2>&1 | Tee-Object $Log
+          if ($LASTEXITCODE) {
+              $Code = $LASTEXITCODE
+              $Summary = ((Get-Content $Log -Tail 55) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+              Write-Output "::error title=Windows build::$Summary"
+              exit $Code
+          }
+      - name: Test Windows installation and migration
+        run: |
+          $Log = Join-Path $env:RUNNER_TEMP 'velvet-install.log'
+          pwsh -NoProfile -File ./scripts/Test-WindowsStorage.ps1 2>&1 | Tee-Object $Log
+          if ($LASTEXITCODE) {
+              $Code = $LASTEXITCODE
+              $Summary = ((Get-Content $Log -Tail 30) -join "`n").Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+              Write-Output "::error title=Windows installation::$Summary"
+              exit $Code
+          }
+      - uses: actions/cache/save@v4
+        if: always() && steps.rust-cache.outputs.cache-primary-key != ''
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target/release
+            desktop/src-tauri/target/x86_64-pc-windows-msvc/release
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: velvet-windows-x64
-          path: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          path: ${{ steps.bundle.outputs.installer }}
           if-no-files-found: error

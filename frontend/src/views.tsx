@@ -1,0 +1,207 @@
+import { useState } from 'react';
+import { Activity, Cpu, Download, Heart, ImagePlus, Images, Pin, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
+import { API, categories, dateLabel, portrait, request } from './api';
+import type { Category, Character, Diagnostics, ImageParams, Job, Media, Memory, MemoryInput, Settings, State } from './api';
+import { Heading } from './character';
+
+export const activeJob = (job: Job) => job.status === 'queued' || job.status === 'running';
+
+export function Studio({ character, value, setValue, jobs, generate, cancel, inChat }: {
+  character: Character; value: ImageParams; setValue: (value: ImageParams) => void; jobs: Job[];
+  generate: () => void; cancel: (id: string) => void; inChat: boolean;
+}) {
+  const hints = ['Кофе у окна', 'Вечерний город', 'Портрет в мягком свете'];
+  const images = jobs.filter(job => job.kind === 'image');
+  return <div className={inChat ? '' : 'view-scroll'}>
+    {!inChat && <Heading title="Студия" subtitle="Соберите нейтральную сцену и сохраните демо-иллюстрацию." />}
+    <form className={inChat ? '' : 'studio-layout'} onSubmit={event => { event.preventDefault(); generate(); }}>
+      <section className={inChat ? 'form-section compact' : 'surface form-section'}>
+        <label>Описание сцены<textarea rows={4} maxLength={4000} value={value.prompt} required
+          onChange={event => setValue({ ...value, prompt: event.target.value })} placeholder="Например, чашка кофе у дождливого окна…" /></label>
+        <div className="chips">{hints.map(hint => <button key={hint} type="button" onClick={() => setValue({ ...value, prompt: hint })}>{hint}</button>)}</div>
+        <div className="form-grid">
+          {([['clothing', 'Одежда'], ['background', 'Фон'], ['lighting', 'Освещение'], ['style', 'Стиль']] as const).map(([key, label]) =>
+            <label key={key}>{label}<input maxLength={150} value={value[key]} onChange={event => setValue({ ...value, [key]: event.target.value })} /></label>)}
+          <label>Размер сценария<select value={value.size} onChange={event => setValue({ ...value, size: event.target.value })}>
+            <option>512×768</option><option>768×1024</option><option>1024×1024</option>
+          </select></label>
+        </div>
+        <label className="check"><input type="checkbox" checked={value.simulate_oom}
+          onChange={event => setValue({ ...value, simulate_oom: event.target.checked })} /> Симулировать нехватку VRAM</label>
+        <p className="muted fine">Демо подбирает готовую иллюстрацию по теме. Параметры сохраняются вместе с ней.</p>
+        <button className="button primary"><Sparkles size={16} /> Создать демо-иллюстрацию</button>
+      </section>
+      {!inChat && <aside className="surface studio-preview"><img src={portrait(character)} alt="Визуальный профиль" /><h2>{character.name}</h2><p>{character.appearance || 'Демонстрационный портрет'}</p></aside>}
+    </form>
+    {!!images.length && <section className="surface form-section queue"><h2>Очередь студии</h2>{images.map((job, index) =>
+      <div key={job.id} className="section-title"><span>Иллюстрация {index + 1} · {job.status === 'queued' ? 'В очереди' : 'В работе'}</span>
+        <button className="button subtle small" onClick={() => cancel(job.id)}>Отменить</button></div>)}</section>}
+  </div>;
+}
+
+export function Gallery({ media, linked, mutate, replay }: {
+  media: Media[]; linked: Set<string>; mutate: (path: string, method: string) => void; replay: (params: ImageParams) => void;
+}) {
+  const [favorite, setFavorite] = useState(false);
+  const [date, setDate] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const current = media.find(item => item.id === selected);
+  const localDate = (iso: string) => new Date(iso).toLocaleDateString('sv-SE');
+  const filtered = media.filter(item => (!favorite || item.favorite) && (!date || localDate(item.created_at) === date)).slice().reverse();
+  return <div className="view-scroll">
+    <Heading title="Галерея" subtitle="Демонстрационные иллюстрации и их параметры." />
+    <div className="toolbar">
+      <button className="button subtle" aria-pressed={favorite} onClick={() => setFavorite(!favorite)}><Heart size={16} /> Избранное</button>
+      <label className="inline-field">Дата<input type="date" value={date} onChange={event => setDate(event.target.value)} /></label>
+    </div>
+    {!filtered.length && <div className="empty surface"><Images size={31} /><h2>Здесь пока нет иллюстраций</h2><p>Создайте сцену в студии или измените фильтры.</p></div>}
+    <div className="gallery-grid">{filtered.map(item => <article key={item.id} className="surface media-card">
+      <button className="media-image" onClick={() => setSelected(item.id)} aria-label={'Открыть: ' + item.parameters.prompt}><img src={item.url} alt={item.parameters.prompt} /></button>
+      <div className="media-caption"><div><strong>{item.parameters.prompt}</strong><p className="muted fine">{dateLabel(item.created_at)}</p></div>
+        <button className="icon-btn" title="Избранное" aria-label="Избранное иллюстрации" aria-pressed={item.favorite}
+          onClick={() => mutate('/media/' + item.id + '?favorite=' + !item.favorite, 'PATCH')}><Heart size={19} fill={item.favorite ? 'currentColor' : 'none'} /></button></div>
+    </article>)}</div>
+    {current && <Modal title={current.parameters.prompt} close={() => setSelected(null)}>
+      <img className="modal-media" src={current.url} alt={current.parameters.prompt} />
+      <p className="muted">{[current.parameters.clothing, current.parameters.background, current.parameters.lighting, current.parameters.style, current.parameters.size].filter(Boolean).join(' · ')}</p>
+      <div className="actions">
+        <a className="button subtle" href={current.url} download><Download size={16} /> Экспорт</a>
+        <button className="button subtle" onClick={() => replay(current.parameters)}><RefreshCw size={16} /> Повторить в студии</button>
+        <button className="button danger" onClick={() => {
+          const message = linked.has(current.id) ? 'Удалить иллюстрацию? В связанном сообщении останется отметка об удалении.' : 'Удалить иллюстрацию?';
+          if (window.confirm(message)) mutate('/media/' + current.id, 'DELETE');
+        }}><Trash2 size={16} /> Удалить</button>
+      </div>
+    </Modal>}
+  </div>;
+}
+
+export function Modal({ title, children, close }: { title: string; children: React.ReactNode; close: () => void }) {
+  return <dialog className="modal" ref={element => { if (element && !element.open) element.showModal(); }}
+    onCancel={event => { event.preventDefault(); close(); }} aria-label={title}>
+    <header className="section-title"><h2>{title}</h2><button className="icon-btn" aria-label="Закрыть" onClick={close}><X size={20} /></button></header>
+    {children}
+  </dialog>;
+}
+
+const emptyMemory: MemoryInput = { content: '', category: 'Факты', pinned: false, source: null };
+
+export function MemoryView({ state, mutate }: {
+  state: State; mutate: (path: string, method: string, body?: unknown) => Promise<boolean>;
+}) {
+  const [category, setCategory] = useState<Category | 'Все'>('Все');
+  const [editor, setEditor] = useState<MemoryInput & { id?: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const filtered = state.memories.filter(item => category === 'Все' || item.category === category)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  function change(item: Memory, patch: Partial<MemoryInput>) {
+    const { content, category, pinned, source } = item;
+    void mutate('/memories/' + item.id, 'PUT', { content, category, pinned, source, ...patch });
+  }
+  return <div className="view-scroll">
+    <Heading title="Память" subtitle="Подтверждённые записи, которые можно использовать в следующих ответах." />
+    <div className="toolbar">
+      <button className="button primary" onClick={() => setEditor({ ...emptyMemory })}>Добавить запись</button>
+      <button className="button subtle" disabled={!state.memories.length} onClick={() => {
+        if (window.confirm('Очистить память? Исходные сообщения сохранятся.')) void mutate('/memories', 'DELETE');
+      }}><Trash2 size={16} /> Очистить память</button>
+    </div>
+    <div className="chips">{(['Все', ...categories] as const).map(label => <button key={label} aria-pressed={category === label}
+      onClick={() => setCategory(label)}>{label}</button>)}</div>
+    {!filtered.length && <div className="empty surface"><Pin size={28} /><h2>Нет записей в этой категории</h2></div>}
+    <div className="stack">{filtered.map(item => <article key={item.id} className="surface memory-card">
+      <div><p className="muted fine">{item.category} · {dateLabel(item.created_at)} · Подтверждено</p><p>{item.content}</p>
+        <small className="muted">{item.source ? 'Источник: сообщение ' + item.source : 'Добавлено вручную или из демо'}</small></div>
+      <div className="actions">
+        <button className="icon-btn" aria-label={item.pinned ? 'Открепить' : 'Закрепить'} aria-pressed={item.pinned}
+          onClick={() => change(item, { pinned: !item.pinned })}><Pin size={18} fill={item.pinned ? 'currentColor' : 'none'} /></button>
+        <button className="button subtle small" onClick={() => { const { id, content, category, pinned, source } = item; setEditor({ id, content, category, pinned, source }); }}>Изменить</button>
+        <button className="icon-btn" aria-label="Удалить запись" onClick={() => {
+          if (window.confirm('Удалить запись из памяти? Исходное сообщение сохраняется.')) void mutate('/memories/' + item.id, 'DELETE');
+        }}><Trash2 size={18} /></button>
+      </div>
+    </article>)}</div>
+    {editor && <Modal title={editor.id ? 'Изменить запись' : 'Новая запись'} close={() => setEditor(null)}>
+      <form className="form-section compact" onSubmit={event => {
+        event.preventDefault();
+        const { id, ...body } = editor;
+        setSaving(true);
+        void mutate(id ? '/memories/' + id : '/memories', id ? 'PUT' : 'POST', body)
+          .then(ok => { if (ok) setEditor(null); }).finally(() => setSaving(false));
+      }}>
+        <label>Текст записи<textarea maxLength={4000} required value={editor.content} onChange={event => setEditor({ ...editor, content: event.target.value })} /></label>
+        <label>Категория<select value={editor.category} onChange={event => setEditor({ ...editor, category: event.target.value as Category })}>
+          {categories.map(value => <option key={value}>{value}</option>)}</select></label>
+        <label>Источник<select value={editor.source ?? ''} onChange={event => setEditor({ ...editor, source: event.target.value || null })}>
+          <option value="">Вручную</option>
+          {state.messages.map(item => <option key={item.id} value={item.id}>{item.content.slice(0, 60)}</option>)}
+          {editor.source && !state.messages.some(item => item.id === editor.source) && <option value={editor.source}>Предыдущая версия сообщения</option>}
+        </select></label>
+        <button className="button primary" disabled={saving}>Сохранить запись</button>
+      </form>
+    </Modal>}
+  </div>;
+}
+
+export function SettingsView({ state, save, reset }: { state: State; save: (settings: Settings) => void; reset: () => void }) {
+  const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const profile = state.profiles[state.settings.profile];
+  const gib = (bytes: number) => (bytes / (1024 ** 3)).toFixed(1) + ' ГиБ';
+  function scan() {
+    setBusy(true);
+    setError('');
+    void request<Diagnostics>('/diagnostics').then(setDiagnostics)
+      .catch(issue => setError(issue.message)).finally(() => setBusy(false));
+  }
+  return <div className="view-scroll">
+    <Heading title="Настройки" subtitle="Локальные данные, движки и аппаратный профиль." />
+    <section className="surface form-section">
+      <h2><Cpu size={18} /> Производительность</h2>
+      <div className="form-grid">
+        <label>Профиль производительности<select value={state.settings.profile} onChange={event => save({
+          ...state.settings, profile: event.target.value as Settings['profile'],
+        })}>{Object.entries(state.profiles).map(([key, value]) => <option value={key} key={key}>{value.label}</option>)}</select></label>
+        <label>Аппаратный профиль<select value={state.settings.hardware} onChange={event => save({
+          ...state.settings, hardware: event.target.value as Settings['hardware'],
+        })}><option value="auto">Авто · диагностика устройства</option><option value="target">Вручную · целевой ПК Windows</option></select></label>
+      </div>
+      {state.settings.hardware === 'target' && <p>Intel Core i5-13500 · RTX 4070 Ti · ожидаемые 12 ГБ VRAM · 64 ГБ RAM</p>}
+      <p className="muted">Условный бюджет демо-изображения {profile.image_mib} МиБ · темп потока {profile.chunks} · 1 активная задача. GPU не требуется.</p>
+    </section>
+    <section className="surface form-section">
+      <div className="section-title"><h2><Activity size={18} /> Диагностика</h2><button className="button subtle small" disabled={busy} onClick={scan}><RefreshCw size={15} /> {busy ? 'Проверяем…' : 'Проверить устройство'}</button></div>
+      {error && <p className="error">{error}</p>}
+      {diagnostics && <dl className="diagnostics">
+        <dt>Версия</dt><dd>{diagnostics.version}</dd>
+        <dt>GPU</dt><dd>{diagnostics.gpu.available ? diagnostics.gpu.name : diagnostics.gpu.reason}</dd>
+        <dt>VRAM / драйвер</dt><dd>{diagnostics.gpu.available ? `${diagnostics.gpu.free} / ${diagnostics.gpu.total} МиБ · ${diagnostics.gpu.driver}` : 'Недоступно'}</dd>
+        <dt>CUDA</dt><dd>{diagnostics.cuda}</dd>
+        <dt>RAM свободно / всего</dt><dd>{gib(diagnostics.ram_free)} / {gib(diagnostics.ram_total)}</dd>
+        <dt>Свободно на диске</dt><dd>{gib(diagnostics.disk_free)}</dd>
+        <dt>Каталог данных</dt><dd>{diagnostics.data_path}</dd>
+      </dl>}
+    </section>
+    <section className="surface form-section">
+      <h2>Движки и данные</h2>
+      <dl className="diagnostics">
+        <dt>Чат и изображения</dt><dd>Mock · демонстрационный режим</dd>
+        <dt>Ollama и ComfyUI</dt><dd>Не подключены</dd>
+        <dt>Язык</dt><dd>Русский</dd>
+        <dt>Облачные запросы</dt><dd>Выключены · $0 из $15/месяц</dd>
+        <dt>Импорт из резервной копии</dt><dd>Запланирован для M4</dd>
+      </dl>
+      <p className="muted fine">Резервная копия SQLite содержит фото, историю и настройки. Храните её локально.</p>
+      <div className="actions"><a className="button subtle" href={API + '/backup'} download><Download size={16} /> Скачать резервную копию</a>
+      <button className="button danger" onClick={() => {
+        if (window.confirm('Очистить все локальные данные, включая фото, диалог и настройки?')) reset();
+      }}><Trash2 size={16} /> Очистить локальные данные</button></div>
+    </section>
+  </div>;
+}
+
+export function EmptyCharacter({ onStart }: { onStart: () => void }) {
+  return <div className="empty surface"><ImagePlus size={32} /><h2>Сначала создайте персонажа</h2>
+    <button className="button primary" onClick={onStart}>К первому запуску</button></div>;
+}

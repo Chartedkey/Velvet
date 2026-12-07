@@ -1,0 +1,119 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+async function reset(page: Page) {
+  await page.request.post('/api/v1/session');
+  await page.request.delete('/api/v1/state');
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Открыть демо' })).toBeVisible();
+}
+
+async function nav(page: Page, name: string) {
+  await page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
+}
+
+test('demo chat, cancellation, retry, gallery, memory and settings', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await reset(page);
+  await page.screenshot({ path: '../docs/screenshots/welcome-1440x900.png', animations: 'disabled' });
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  const field = page.getByRole('textbox', { name: 'Сообщение', exact: true });
+  await field.fill('Расскажи о любимом кафе');
+  await field.press('Enter');
+  await page.getByRole('button', { name: 'Остановить ответ' }).click();
+  await expect(page.getByRole('status')).toContainText('Задача отменена');
+  await page.getByRole('button', { name: 'Повторить ответ' }).click();
+  await expect(page.getByText('Расскажешь ещё немного?', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Остановить ответ' })).toHaveCount(0);
+  await page.screenshot({ path: '../docs/screenshots/chat-1440x900.png', animations: 'disabled' });
+
+  await page.getByRole('button', { name: 'Иллюстрация из чата' }).click();
+  await page.getByLabel('Описание сцены').fill('Вечерний город');
+  await page.getByRole('button', { name: 'Создать демо-иллюстрацию' }).click();
+  await expect(page.getByRole('img', { name: 'Вечерний город' })).toBeVisible();
+  await nav(page, 'Галерея');
+  await page.getByRole('button', { name: 'Избранное иллюстрации' }).first().click();
+  await page.getByRole('button', { name: 'Избранное', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Открыть: Вечерний город' })).toBeVisible();
+  await page.getByRole('button', { name: 'Открыть: Вечерний город' }).click();
+  await expect(page.getByRole('link', { name: 'Экспорт' })).toHaveAttribute('download', '');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Удалить', exact: true }).click();
+  await nav(page, 'Чат');
+  await expect(page.getByText('Иллюстрация удалена из галереи.')).toBeVisible();
+
+  await nav(page, 'Память');
+  await page.getByRole('button', { name: 'Закрепить', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Открепить' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Изменить' }).click();
+  await page.getByLabel('Текст записи').fill('Книжный клуб по пятницам');
+  await page.getByRole('button', { name: 'Сохранить запись' }).click();
+  await expect(page.getByText('Книжный клуб по пятницам')).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Удалить запись' }).click();
+  await expect(page.getByText('Книжный клуб по пятницам')).toHaveCount(0);
+
+  await nav(page, 'Профиль');
+  await page.getByRole('textbox', { name: 'Характер', exact: true }).fill('Сдержанная и внимательная');
+  await page.getByRole('button', { name: 'Сохранить персонажа' }).click();
+  await expect(page.getByRole('status')).toContainText('Профиль сохранён');
+  await nav(page, 'Настройки');
+  await page.getByLabel('Профиль производительности').selectOption('eco');
+  await expect(page.getByText('Условный бюджет демо-изображения 512 МиБ', { exact: false })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Расскажи о любимом кафе', { exact: true })).toBeVisible();
+  await nav(page, 'Настройки');
+  await expect(page.getByLabel('Профиль производительности')).toHaveValue('eco');
+  await page.getByRole('button', { name: 'Проверить устройство' }).click();
+  await expect(page.getByText('Свободно на диске')).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
+test('manual wizard keeps draft and creates an adult character', async ({ page }) => {
+  await reset(page);
+  await page.getByRole('button', { name: 'Создать персонажа' }).click();
+  await page.getByLabel('Имя', { exact: true }).fill('Мира');
+  await page.getByLabel('Возраст').fill('26');
+  await page.getByLabel('Приветствие').fill('Давай поговорим о книгах.');
+  await page.reload();
+  await page.getByRole('button', { name: 'Создать персонажа' }).click();
+  await expect(page.getByLabel('Имя', { exact: true })).toHaveValue('Мира');
+  await page.getByRole('button', { name: 'Предпросмотр' }).click();
+  await expect(page.getByRole('heading', { name: 'Мира, 26' })).toBeVisible();
+  await page.getByRole('button', { name: 'Сохранить персонажа' }).click();
+  await expect(page.getByRole('heading', { name: 'Мира', exact: true })).toBeVisible();
+});
+
+test('reference wizard validates uploads and studio reports demo OOM', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await reset(page);
+  await page.getByRole('button', { name: 'Создать персонажа' }).click();
+  await page.getByRole('button', { name: 'Фото и описание' }).click();
+  await page.getByLabel('Имя', { exact: true }).fill('София');
+  await page.getByLabel('Внешность').fill('Тёмные волосы, взрослый персонаж');
+  await page.getByLabel('Приветствие').fill('Как насчёт кофе?');
+  await page.getByLabel('Подтверждаю право использования', { exact: false }).check();
+  await page.getByLabel('Добавить фото').setInputFiles({ name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from('not PNG') });
+  await expect(page.getByRole('alert')).toContainText('Изображение не удалось прочитать');
+  await page.getByLabel('Добавить фото').setInputFiles({
+    name: 'fictional.webp', mimeType: 'image/webp', buffer: await readFile('public/portrait.webp'),
+  });
+  await expect(page.getByRole('img', { name: 'Референс' })).toBeVisible();
+  await page.getByRole('button', { name: 'Предпросмотр' }).click();
+  await page.getByRole('button', { name: 'Сохранить персонажа' }).click();
+  await expect(page.getByRole('img', { name: 'Локальный референс' })).toBeVisible();
+  await page.screenshot({ path: '../docs/screenshots/chat-1280x720.png', animations: 'disabled' });
+  await nav(page, 'Студия');
+  await page.getByLabel('Описание сцены').fill('Кофе у окна');
+  await page.getByLabel('Симулировать нехватку VRAM').check();
+  await page.getByRole('button', { name: 'Создать демо-иллюстрацию' }).click();
+  await expect(page.getByRole('alert')).toContainText('недостаточно VRAM');
+  await page.getByRole('button', { name: 'Закрыть уведомление' }).click();
+  await page.getByLabel('Симулировать нехватку VRAM').uncheck();
+  await page.screenshot({ path: '../docs/screenshots/studio-1280x720.png', animations: 'disabled' });
+  await page.getByRole('button', { name: 'Создать демо-иллюстрацию' }).click();
+  await expect(page.getByRole('status')).toContainText('сохранена в галерее');
+});

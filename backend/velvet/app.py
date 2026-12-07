@@ -21,6 +21,7 @@ from .ai_lab.presets import Presets
 from .ai_lab.registry import Identifier, ModelRegistry
 from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_database, put, records, remove, select_persona
 from .demo import DEMO
+from .desktop_control import UpdateGate
 from .jobs import ACTIVE, Jobs, identifier, public_job, stamp
 from .personas.configuration import catalog, resolve_settings
 from .personas.models import Persona
@@ -28,6 +29,8 @@ from .personas.profiles import current, from_legacy, legacy_profile, local_copy,
 from .personas.store import PersonaStore
 from .providers import PROFILES, diagnostics
 from .schemas import Character, ImageRequest, Memory, Message, Settings
+from .storage import DIRECTORIES, Storage, StorageError
+from .version import app_version
 
 DEFAULTS = {"id": "local", **Settings().model_dump()}
 MAX_PHOTO = 20 * 1024 * 1024
@@ -50,10 +53,10 @@ def summarize(ref):
     return {key: value for key, value in ref.items() if key not in {"data", "_persona"}}
 
 
-def create_app(folder=None, assets=None):
+def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     explicit_folder = folder is not None or "VELVET_DATA_DIR" in os.environ
-    folder = folder or data_path()
-    config_root = folder if explicit_folder else user_root()
+    folder = storage.folder("data") if storage else (folder or data_path())
+    config_root = folder if explicit_folder or storage else user_root()
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[2]))
     assets = Path(assets or os.getenv("VELVET_WEB_DIR", root / "frontend" / "dist"))
     token = secrets.token_urlsafe(32)
@@ -71,7 +74,9 @@ def create_app(folder=None, assets=None):
         await app.state.jobs.close()
         app.state.engine.dispose()
 
-    app = FastAPI(title="Velvet Demo", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Velvet Demo", version=app_version(), lifespan=lifespan)
+    app.state.update_gate = UpdateGate()
+    app.state.storage = storage
     prefix = "/api/v1"
 
     @app.exception_handler(HTTPException)
@@ -102,7 +107,15 @@ def create_app(folder=None, assets=None):
             cookie = request.cookies.get("velvet_session", "")
             if not secrets.compare_digest(cookie, token):
                 return JSONResponse({"code": "session", "message": "Обновите локальную сессию."}, 401)
-        response = await call_next(request)
+        gate = app.state.update_gate
+        mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        if gate.draining:
+            return JSONResponse({"code": "updating", "message": "Velvet завершает работу для обновления."}, 503)
+        gate.mutations += mutation
+        try:
+            response = await call_next(request)
+        finally:
+            gate.mutations -= mutation
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.url.path.startswith(prefix):
@@ -181,7 +194,8 @@ def create_app(folder=None, assets=None):
 
     def model_catalog():
         try:
-            return catalog(config_root)
+            paths = {"workflow_root": storage.folder("workflows"), "model_root": storage.folder("models")} if storage else {}
+            return catalog(config_root, **paths)
         except (ValueError, KeyError, OSError):
             fail("model_configuration", "Проверьте локальный реестр моделей и пресет.", 409)
 
@@ -518,6 +532,32 @@ def create_app(folder=None, assets=None):
     async def update_settings(body: Settings):
         with app.state.engine.begin() as connection:
             return put(connection, "settings", {"id": "local", **body.model_dump()})
+
+    @app.get(prefix + "/storage")
+    def storage_status():
+        if storage:
+            return storage.status()
+        return {
+            "root": str(folder.parent), "folders": {"data": str(folder)},
+            "free_bytes": diagnostics(folder)["disk_free"], "can_open": False,
+        }
+
+    @app.post(prefix + "/storage/open/{key}")
+    async def open_storage(key: str):
+        if storage is None or key not in (DIRECTORIES.keys() | {"root"}):
+            fail("storage_folder", "Каталог открывается только в установленном Velvet.", 404)
+        try:
+            storage.open(key)
+        except (StorageError, OSError):
+            fail("storage_folder", "Не удалось открыть каталог.", 409)
+        return {"opened": True}
+
+    @app.post(prefix + "/desktop/updates")
+    async def open_updates():
+        if storage is None or os.name != "nt":
+            fail("desktop_required", "Обновления доступны в установленном Velvet для Windows.", 404)
+        print("VELVET_OPEN_UPDATES", flush=True)
+        return {"opened": True}
 
     @app.get(prefix + "/diagnostics")
     def diagnose():

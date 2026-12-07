@@ -3,8 +3,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run this install test on an isolated GitHub Actions runner.' }
 Set-Location (Join-Path $PSScriptRoot '..')
 $Bundle = 'desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis'
-$Installer = (Get-ChildItem $Bundle -Filter '*_x64-setup.exe' -File | Select-Object -First 1).FullName
-if (!$Installer) { throw 'Missing NSIS installer.' }
+$Version = (Get-Content frontend/package.json | ConvertFrom-Json).version
+$Installer = (Get-Item (Join-Path $Bundle "Velvet_${Version}_x64-setup.exe")).FullName
 $Area = Join-Path $env:RUNNER_TEMP "velvet-install-$([guid]::NewGuid())"
 $Root = Join-Path $Area 'Папка Velvet с пробелами'
 $Core = Join-Path $Root 'Core'
@@ -70,6 +70,8 @@ engine.dispose()
         if (!$Line.StartsWith('VELVET_URL=')) { throw "Sidecar startup failed: $Line" }
         $Url = $Line.Substring('VELVET_URL='.Length)
         Invoke-RestMethod "$Url/api/v1/session" -Method Post -SessionVariable VelvetSession | Out-Null
+        $InstalledVersion = (Invoke-RestMethod "$Url/openapi.json" -WebSession $VelvetSession).info.version
+        if ($InstalledVersion -ne $Version) { throw "Expected installed Velvet $Version, found $InstalledVersion." }
         $State = Invoke-RestMethod "$Url/api/v1/state" -WebSession $VelvetSession
         if (!$State.character.persona_id -or $State.messages[0].content -ne 'local test' -or $State.settings.panel) {
             throw 'Legacy profile, history or settings did not survive installation.'
@@ -87,8 +89,9 @@ engine.dispose()
             Rename-Item $Backups 'BackupsOffline'
             try {
                 $Child.StandardInput.WriteLine('prepare-update')
-                if ((Read-ControlLine $Child) -ne 'VELVET_UPDATE=backup-error') {
-                    throw 'Sidecar did not reject an unavailable backup directory.'
+                $Reply = Read-ControlLine $Child
+                if ($Reply -ne 'VELVET_UPDATE=backup-error') {
+                    throw "Sidecar did not reject an unavailable backup directory. Reply: $Reply."
                 }
                 if ((Invoke-RestMethod "$Url/api/v1/health").mode -ne 'mock') {
                     throw 'Sidecar became unavailable after a failed backup.'

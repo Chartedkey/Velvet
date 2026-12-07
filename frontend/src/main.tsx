@@ -46,6 +46,7 @@ function App() {
   const [imageDialog, setImageDialog] = useState(false);
   const [image, setImage] = useState<ImageParams>(emptyImage);
   const [draft, setDraft] = useState(() => readDraft('velvet-chat-draft', ''));
+  const draftOwner = useRef<string | undefined>(undefined);
   const streams = useRef(new Map<string, EventSource>());
   const refreshNumber = useRef(0);
   const sendId = useRef<string | null>(null);
@@ -104,6 +105,16 @@ function App() {
   const running = Object.values(jobs).filter(activeJob);
   const chatJob = running.find(job => job.kind === 'chat');
   const messages = state?.messages;
+  const activePersona = state?.character?.persona_id;
+  useEffect(() => {
+    if (draftOwner.current === activePersona) return;
+    const legacy = draftOwner.current === undefined ? readDraft('velvet-chat-draft', '') : '';
+    draftOwner.current = activePersona;
+    sendId.current = null;
+    setDraft(activePersona ? readDraft('velvet-chat-draft-' + activePersona, legacy) : '');
+    if (activePersona) localStorage.removeItem('velvet-chat-draft');
+    setImage(emptyImage);
+  }, [activePersona]);
   const streamText = chatJob?.text;
   useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }); }, [messages, streamText, page]);
 
@@ -111,7 +122,7 @@ function App() {
   function changeDraft(next: string) {
     if (next !== draft) sendId.current = null;
     setDraft(next);
-    localStorage.setItem('velvet-chat-draft', JSON.stringify(next));
+    localStorage.setItem('velvet-chat-draft' + (activePersona ? '-' + activePersona : ''), JSON.stringify(next));
   }
 
   async function mutate(path: string, method: string, body?: unknown) {
@@ -212,14 +223,13 @@ function App() {
       </div>}
       {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
       {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
-      {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor key={page} state={state} wizard={page === 'wizard'}
+      {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor key={page + (state.character?.persona_id ?? "")} state={state} wizard={page === 'wizard'}
         onBack={onWizardBack} refresh={refresh} onReplace={() => go('wizard')} onSave={async form => {
           const { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed } = form;
           await request('/character' + (page === 'wizard' && character ? '?replace=true' : ''), 'PUT',
             { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed });
           await refresh();
-          if (page === 'wizard') go('chat');
-          else setNotice('Профиль сохранён.');
+          go('chat');
         }} />}
       {state && page === 'gallery' && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
         replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); }} />}
@@ -230,6 +240,9 @@ function App() {
           streams.current.clear();
           setJobs({});
           changeDraft('');
+          for (const key of Object.keys(localStorage)) {
+            if (key.startsWith('velvet-chat-draft')) localStorage.removeItem(key);
+          }
           localStorage.removeItem('velvet-character-draft');
           localStorage.removeItem('velvet-character-mode');
           go('welcome');

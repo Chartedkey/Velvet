@@ -3,7 +3,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, delete, event, select
+from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, delete, event, func, select
 from sqlalchemy.dialects.sqlite import insert
 
 metadata = MetaData()
@@ -37,23 +37,56 @@ def open_database(folder):
     return engine
 
 
-def records(connection, collection):
-    return list(connection.scalars(select(tables[collection].c.data).order_by(tables[collection].c.id)))
+SCOPED = {"versions", "messages", "memories", "media", "references", "jobs"}
+
+
+def active_id(connection):
+    pointer = get(connection, "settings", "active_persona")
+    return pointer["persona_id"] if pointer else None
+
+
+def select_persona(connection, persona_id):
+    put(connection, "settings", {"id": "active_persona", "persona_id": persona_id})
+
+
+def scope(connection, collection, statement, *, all_personas=False):
+    if collection in SCOPED and not all_personas:
+        owner = tables[collection].c.data["_persona"].as_string()
+        statement = statement.where(owner == active_id(connection))
+    return statement
+
+
+def records(connection, collection, *, all_personas=False):
+    table = tables[collection]
+    statement = scope(connection, collection, select(table.c.data), all_personas=all_personas)
+    return list(connection.scalars(statement.order_by(table.c.id)))
 
 
 def get(connection, collection, record_id):
     table = tables[collection]
-    return connection.scalar(select(table.c.data).where(table.c.id == record_id))
+    return connection.scalar(scope(connection, collection, select(table.c.data).where(table.c.id == record_id)))
 
 
 def put(connection, collection, data):
     table = tables[collection]
+    if collection in SCOPED:
+        data = {"_persona": active_id(connection), **data}
     statement = insert(table).values(id=data["id"], data=data)
     connection.execute(statement.on_conflict_do_update(index_elements=["id"], set_={"data": statement.excluded.data}))
     return data
 
 
-def remove(connection, collection, record_id=None):
+def remove(connection, collection, record_id=None, *, all_personas=False):
     table = tables[collection]
     statement = delete(table)
-    connection.execute(statement if record_id is None else statement.where(table.c.id == record_id))
+    if record_id is not None:
+        statement = statement.where(table.c.id == record_id)
+    connection.execute(scope(connection, collection, statement, all_personas=all_personas))
+
+
+def adopt_unowned(connection, persona_id):
+    for name in SCOPED:
+        table = tables[name]
+        connection.execute(table.update().where(table.c.data["_persona"].as_string().is_(None)).values(
+            data=func.json_set(table.c.data, "$._persona", persona_id)
+        ))

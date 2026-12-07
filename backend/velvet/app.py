@@ -16,9 +16,16 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from .db import COLLECTIONS, data_path, get, open_database, put, records, remove
+from .ai_lab.config import user_root
+from .ai_lab.presets import Presets
+from .ai_lab.registry import Identifier, ModelRegistry
+from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_database, put, records, remove, select_persona
 from .demo import DEMO
 from .jobs import ACTIVE, Jobs, identifier, public_job, stamp
+from .personas.configuration import catalog, resolve_settings
+from .personas.models import Persona
+from .personas.profiles import current, from_legacy, legacy_profile, local_copy, migrate_legacy
+from .personas.store import PersonaStore
 from .providers import PROFILES, diagnostics
 from .schemas import Character, ImageRequest, Memory, Message, Settings
 
@@ -40,11 +47,13 @@ def required(connection, collection, record_id):
 
 
 def summarize(ref):
-    return {key: value for key, value in ref.items() if key != "data"}
+    return {key: value for key, value in ref.items() if key not in {"data", "_persona"}}
 
 
 def create_app(folder=None, assets=None):
+    explicit_folder = folder is not None or "VELVET_DATA_DIR" in os.environ
     folder = folder or data_path()
+    config_root = folder if explicit_folder else user_root()
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).parents[2]))
     assets = Path(assets or os.getenv("VELVET_WEB_DIR", root / "frontend" / "dist"))
     token = secrets.token_urlsafe(32)
@@ -54,6 +63,7 @@ def create_app(folder=None, assets=None):
         app.state.engine = open_database(folder)
         app.state.jobs = Jobs(app.state.engine)
         with app.state.engine.begin() as connection:
+            migrate_legacy(connection)
             for job in records(connection, "jobs"):
                 if job["status"] in ACTIVE:
                     put(connection, "jobs", {**job, "status": "cancelled"})
@@ -111,10 +121,11 @@ def create_app(folder=None, assets=None):
     @app.get(prefix + "/state")
     def state():
         with app.state.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN")
             messages = records(connection, "messages")
             archived = {item.get("supersedes") for item in messages}
             return {
-                "character": get(connection, "character", "active"),
+                "character": legacy_profile(current(connection)),
                 "messages": [item for item in messages if item["id"] not in archived],
                 "memories": records(connection, "memories"),
                 "media": records(connection, "media"),
@@ -125,7 +136,7 @@ def create_app(folder=None, assets=None):
             }
 
     def save_character(connection, character, *, overwrite=False, demo=False):
-        previous = get(connection, "character", "active")
+        previous = legacy_profile(current(connection))
         data = character.model_dump(exclude={"confirmed"})
         if len(set(character.references)) != len(character.references):
             fail("references", "Каждый референс можно выбрать только один раз.")
@@ -139,21 +150,154 @@ def create_app(folder=None, assets=None):
                 remove(connection, collection)
         if previous and not overwrite:
             put(connection, "versions", {**previous, "id": identifier()})
-        item = put(connection, "character", {
-            **data, "id": "active", "version": previous["version"] + 1 if previous and not overwrite else 1,
-            "demo": demo if not previous or overwrite else previous["demo"],
-        })
+        previous_persona = current(connection)
+        persona = from_legacy(character, previous_persona if not overwrite else None,
+                              version=previous["version"] + 1 if previous and not overwrite else 1,
+                              demo=demo if not previous or overwrite else previous["demo"])
+        if not previous:
+            adopt_unowned(connection, persona.id)
+            select_persona(connection, persona.id)
+        elif overwrite:
+            # Preserve the legacy replace endpoint's active-slot semantics.
+            persona.id = previous_persona.id
+        if persona.avatar_reference_id not in persona.reference_ids:
+            persona.avatar_reference_id = None
+        PersonaStore(connection=connection).save(persona)
         if not previous or overwrite:
+            seed_chat(connection, persona)
+        item = legacy_profile(persona)
+        return item
+
+    def seed_chat(connection, persona):
+        if persona.greeting and persona.greeting.strip():
             put(connection, "messages", {
                 "id": identifier(), "created_at": stamp(), "role": "assistant",
-                "content": character.greeting, "provider": "mock",
+                "content": persona.greeting, "provider": "mock",
             })
-        return item
+
+    def ensure_idle(connection):
+        if any(job["status"] in ACTIVE for job in records(connection, "jobs")):
+            fail("busy", "Дождитесь завершения задач или отмените их.", 409)
+
+    def model_catalog():
+        try:
+            return catalog(config_root)
+        except (ValueError, KeyError, OSError):
+            fail("model_configuration", "Проверьте локальный реестр моделей и пресет.", 409)
+
+    def persona_settings(persona):
+        return resolve_settings(persona, *model_catalog())
+
+    def stored_persona(connection, persona_id):
+        try:
+            return PersonaStore(connection=connection).get(persona_id)
+        except KeyError:
+            fail("not_found", "Персонаж не найден.", 404)
+
+    @app.get(prefix + "/persona-schema")
+    def persona_schema():
+        return {model.__name__: model.model_json_schema() for model in (Persona, ModelRegistry, Presets)}
+
+    @app.get(prefix + "/personas")
+    def personas():
+        with app.state.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN")
+            store = PersonaStore(connection=connection)
+            return {"active_id": active_id(connection),
+                    "items": [{"id": item.id, "name": item.name} for item in store.list()]}
+
+    @app.get(prefix + "/persona-catalog")
+    def persona_catalog():
+        registry, preset = model_catalog()
+        return {"registry": registry, "defaults": preset}
+
+    @app.get(prefix + "/personas/{persona_id}")
+    def persona_detail(persona_id: Identifier):
+        with app.state.engine.connect() as connection:
+            persona = stored_persona(connection, persona_id)
+        try:
+            effective, errors = persona_settings(persona)
+        except HTTPException as error:
+            return {"persona": persona, "effective": {}, "errors": {}, "configuration_error": error.detail["message"]}
+        return {"persona": persona, "effective": effective, "errors": errors}
+
+    @app.post(prefix + "/personas")
+    async def create_persona(body: Persona):
+        return add_persona(local_copy(body))
+
+    @app.post(prefix + "/personas/import")
+    async def import_persona(body: Persona):
+        return add_persona(local_copy(body))
+
+    def add_persona(persona, *, copies=()):
+        with app.state.engine.begin() as connection:
+            ensure_idle(connection)
+            PersonaStore(connection=connection).save(persona)
+            select_persona(connection, persona.id)
+            for reference in copies:
+                put(connection, "references", reference)
+            seed_chat(connection, persona)
+        return persona
+
+    @app.post(prefix + "/personas/{persona_id}/activate")
+    async def activate_persona(persona_id: Identifier):
+        with app.state.engine.begin() as connection:
+            ensure_idle(connection)
+            stored_persona(connection, persona_id)
+            select_persona(connection, persona_id)
+        return {"active_id": persona_id}
+
+    @app.post(prefix + "/personas/{persona_id}/duplicate")
+    async def duplicate_persona(persona_id: Identifier):
+        with app.state.engine.connect() as connection:
+            original = stored_persona(connection, persona_id)
+            if active_id(connection) != persona_id:
+                fail("inactive_persona", "Сначала выберите персонажа для дублирования.", 409)
+            name = original.name[:72].rstrip() + " (копия)"
+            persona = local_copy(original, name=name)
+            mapping = {old: identifier() for old in original.reference_ids}
+            copies = [{**required(connection, "references", old), "id": new, "_persona": persona.id}
+                      for old, new in mapping.items()]
+            persona.reference_ids = list(mapping.values())
+            persona.avatar_reference_id = mapping.get(original.avatar_reference_id)
+        return add_persona(persona, copies=copies)
+
+    @app.get(prefix + "/personas/{persona_id}/export")
+    def export_persona(persona_id: Identifier):
+        with app.state.engine.connect() as connection:
+            persona = stored_persona(connection, persona_id)
+        return JSONResponse(persona.model_dump(mode="json", exclude={"reference_ids", "avatar_reference_id", "version", "demo"}),
+                            headers={"Content-Disposition": 'attachment; filename="velvet-persona.json"'})
+
+    @app.put(prefix + "/personas/{persona_id}")
+    async def update_persona(persona_id: Identifier, body: Persona, confirmed: bool = False):
+        with app.state.engine.begin() as connection:
+            if active_id(connection) != persona_id or body.id != persona_id:
+                fail("inactive_persona", "Выберите персонажа перед редактированием.", 409)
+            previous = stored_persona(connection, persona_id)
+            if previous.version != body.version:
+                fail("profile_version", "Профиль изменился. Откройте его заново.", 409)
+            if any(getattr(body, field) != getattr(previous, field) for field in (
+                "name", "age", "appearance_prompt", "visual_style_prompt", "reference_ids",
+                "reference_images", "avatar_path", "avatar_reference_id",
+            )) and not confirmed:
+                fail("confirm_profile", "Подтвердите изменение ключевых полей профиля.", 409)
+            if len(set(body.reference_ids)) != len(body.reference_ids):
+                fail("references", "Каждый референс можно выбрать только один раз.")
+            for ref in body.reference_ids:
+                required(connection, "references", ref)
+            if body.avatar_reference_id and body.avatar_reference_id not in body.reference_ids:
+                fail("avatar", "Выберите аватар из референсов персонажа.")
+            put(connection, "versions", {**legacy_profile(previous), "id": identifier()})
+            body.version = previous.version + 1
+            body.demo = previous.demo
+            PersonaStore(connection=connection).save(body)
+        return body
 
     @app.post(prefix + "/demo")
     async def demo():
         with app.state.engine.begin() as connection:
-            if get(connection, "character", "active"):
+            if legacy_profile(current(connection)):
                 fail("existing_character", "Активный персонаж уже создан.", 409)
             result = save_character(connection, DEMO, demo=True)
             put(connection, "memories", {
@@ -169,8 +313,8 @@ def create_app(folder=None, assets=None):
     @app.put(prefix + "/character")
     async def character(body: Character, replace: bool = False):
         with app.state.engine.begin() as connection:
-            if replace and any(job["status"] in ACTIVE for job in records(connection, "jobs")):
-                fail("busy", "Дождитесь завершения задач или отмените их.", 409)
+            if replace:
+                ensure_idle(connection)
             return save_character(connection, body, overwrite=replace)
 
     @app.get(prefix + "/character/versions")
@@ -179,7 +323,7 @@ def create_app(folder=None, assets=None):
             return records(connection, "versions")
 
     @app.post(prefix + "/references")
-    async def upload(photo: Annotated[UploadFile, File()], consent: Annotated[bool, Form()]):
+    async def upload(photo: Annotated[UploadFile, File()], consent: Annotated[bool, Form()], owner: str | None = None):
         if not consent:
             fail("consent", "Подтвердите возраст и право использования.")
         raw = await photo.read(MAX_PHOTO + 1)
@@ -196,6 +340,8 @@ def create_app(folder=None, assets=None):
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
             fail("photo_format", "Изображение не удалось прочитать.")
         with app.state.engine.begin() as connection:
+            if owner is not None and (active_id(connection) or "") != owner:
+                fail("inactive_persona", "Активный персонаж изменился. Откройте профиль заново.", 409)
             if len(records(connection, "references")) >= 10:
                 fail("photo_count", "Можно хранить до 10 референсов.")
             item = put(connection, "references", {
@@ -215,9 +361,12 @@ def create_app(folder=None, assets=None):
     async def delete_reference(ref_id: str):
         with app.state.engine.begin() as connection:
             required(connection, "references", ref_id)
-            current = get(connection, "character", "active")
-            if current and ref_id in current["references"]:
-                put(connection, "character", {**current, "references": [ref for ref in current["references"] if ref != ref_id]})
+            persona = current(connection)
+            if persona and ref_id in persona.reference_ids:
+                persona.reference_ids = [ref for ref in persona.reference_ids if ref != ref_id]
+                if persona.avatar_reference_id == ref_id:
+                    persona.avatar_reference_id = None
+                PersonaStore(connection=connection).save(persona)
             for version in records(connection, "versions"):
                 if ref_id in version["references"]:
                     put(connection, "versions", {**version, "references": [ref for ref in version["references"] if ref != ref_id]})
@@ -225,10 +374,24 @@ def create_app(folder=None, assets=None):
         return {"deleted": True}
 
     def chat_params(connection, source, supersedes=None):
-        current = required(connection, "character", "active")
-        memory = [item for item in records(connection, "memories") if item["status"] == "confirmed"][-10:]
-        return {"character": current, "message": source["content"], "memory": memory,
+        persona = require_persona(connection)
+        options, errors = persona_settings(persona)
+        if "chat_model_id" in errors:
+            fail("model_unavailable", errors["chat_model_id"], 409)
+        memory = []
+        limit = persona.memory_config.max_messages
+        if persona.memory_config.enabled and limit:
+            memory = [item for item in records(connection, "memories") if item["status"] == "confirmed"][-limit:]
+        return {"character": legacy_profile(persona), "message": source["content"], "memory": memory,
+                "configuration": {"chat_model_id": options["chat_model_id"], "temperature": options["temperature"],
+                                  "context_length": options["context_length"], "system_prompt": persona.system_prompt},
                 "source": source["id"], "supersedes": supersedes}
+
+    def require_persona(connection):
+        persona = current(connection)
+        if persona is None:
+            fail("not_found", "Сначала создайте персонажа.", 404)
+        return persona
 
     def new_job(connection, kind, params):
         profile = (get(connection, "settings", "local") or DEFAULTS)["profile"]
@@ -262,8 +425,17 @@ def create_app(folder=None, assets=None):
     @app.post(prefix + "/images/jobs")
     async def images(body: ImageRequest):
         with app.state.engine.begin() as connection:
-            required(connection, "character", "active")
-            job = new_job(connection, "image", body.model_dump())
+            persona = require_persona(connection)
+            options, errors = persona_settings(persona)
+            for key in ("image_model_id", "workflow_id"):
+                if key in errors:
+                    fail("model_unavailable", errors[key], 409)
+            job = new_job(connection, "image", {
+                **body.model_dump(), "configuration": {
+                    "image_model_id": options["image_model_id"], "workflow_id": options["workflow_id"],
+                    "appearance_prompt": persona.appearance_prompt, "visual_style_prompt": persona.visual_style_prompt,
+                },
+            })
         app.state.jobs.schedule(job)
         return public_job(job)
 
@@ -316,7 +488,7 @@ def create_app(folder=None, assets=None):
     @app.post(prefix + "/memories")
     async def create_memory(body: Memory):
         with app.state.engine.begin() as connection:
-            required(connection, "character", "active")
+            require_persona(connection)
             return save_memory(connection, body)
 
     @app.put(prefix + "/memories/{memory_id}")
@@ -372,7 +544,7 @@ def create_app(folder=None, assets=None):
     async def clear_state():
         with app.state.engine.begin() as connection:
             for collection in COLLECTIONS:
-                remove(connection, collection)
+                remove(connection, collection, all_personas=True)
         return {"deleted": True}
 
     if assets.is_dir():

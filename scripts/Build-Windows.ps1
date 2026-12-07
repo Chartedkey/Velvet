@@ -15,6 +15,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     --specpath 'desktop/src-tauri/target' --paths (Join-Path $PWD 'backend') `
     --add-data "$(Join-Path $PWD 'frontend/dist'):frontend/dist" `
     --add-data "$(Join-Path $PWD 'backend/alembic'):alembic" `
+    --add-data "$(Join-Path $PWD 'config'):config" `
     --collect-submodules uvicorn --collect-data alembic scripts/backend_entry.py
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

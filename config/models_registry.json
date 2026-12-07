@@ -1,0 +1,40 @@
+{
+  "llm_models": [
+    {
+      "id": "chat_default",
+      "provider": "ollama",
+      "enabled": false
+    },
+    {
+      "id": "mock_chat",
+      "label": "Демо · чат",
+      "provider": "mock",
+      "enabled": true
+    }
+  ],
+  "image_models": [
+    {
+      "id": "sdxl_neutral",
+      "family": "sdxl",
+      "architecture": "checkpoint",
+      "provider": "comfyui",
+      "enabled": false
+    },
+    {
+      "id": "mock_image",
+      "label": "Демо · иллюстрации",
+      "family": "mock",
+      "architecture": "checkpoint",
+      "provider": "mock",
+      "enabled": true,
+      "workflow_id": "mock_scene"
+    }
+  ],
+  "workflows": [
+    {
+      "id": "mock_scene",
+      "label": "Демо · нейтральная сцена",
+      "demo": true
+    }
+  ]
+}

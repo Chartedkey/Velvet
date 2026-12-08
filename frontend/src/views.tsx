@@ -3,6 +3,7 @@ import { Activity, Cpu, Download, Heart, ImagePlus, Images, Pin, RefreshCw, Spar
 import { API, categories, dateLabel, portrait, request } from './api';
 import type { Category, Character, Diagnostics, ImageParams, Job, Media, Memory, MemoryInput, Settings, State } from './api';
 import { Heading } from './character';
+import { EngineSettings } from './engines';
 
 export const activeJob = (job: Job) => job.status === 'queued' || job.status === 'running';
 
@@ -207,6 +208,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
   return <div className="view-scroll">
     <Heading title="Настройки" subtitle="Локальные данные, движки и аппаратный профиль." />
     <StorageSettings />
+    <EngineSettings />
     <section className="surface form-section">
       <h2><Cpu size={18} /> Производительность</h2>
       <div className="form-grid">
@@ -237,7 +239,6 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
       <h2>Движки и данные</h2>
       <dl className="diagnostics">
         <dt>Чат и изображения</dt><dd>Mock · демонстрационный режим</dd>
-        <dt>Ollama и ComfyUI</dt><dd>Не подключены</dd>
         <dt>Язык</dt><dd>Русский</dd>
         <dt>Облачные запросы</dt><dd>Выключены · $0 из $15/месяц</dd>
         <dt>Импорт из резервной копии</dt><dd>Запланирован для M4</dd>

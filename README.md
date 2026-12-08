@@ -29,6 +29,8 @@ $env:PYTHONPATH = Join-Path $PWD 'backend'
 .venv/Scripts/python.exe -m velvet --open
 ```
 
+В версии 0.1.3 раздел «Настройки → Управление движками» настраивает Ollama и ComfyUI из локальных файлов. [Пошаговая проверка на Windows](docs/LOCAL_ACCEPTANCE.md).
+
 ## Web и API на Linux / macOS
 
 ```sh
@@ -78,7 +80,7 @@ rustup target add x86_64-pc-windows-msvc
 ./scripts/Build-Windows.ps1
 ```
 
-Сценарий собирает интерфейс и Python sidecar, проверяет локальный ответ упакованного backend и создаёт установщик NSIS в `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. Также вы можете взять установщик из артефактов успешного workflow **Velvet Windows**. Установщик не подписан.
+Сценарий собирает интерфейс и Python sidecar, проверяет локальный ответ упакованного backend и создаёт установщик NSIS в `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. При сборке скачивается закреплённая версия 7‑Zip Extra и проверяется её SHA-256. Установщик также доступен из артефактов успешного workflow **Velvet Windows**. Контрольная сборка не подписана для автообновления.
 
 ## Аппаратная приёмка
 

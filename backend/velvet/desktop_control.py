@@ -27,7 +27,8 @@ class UpdateGate:
         loop = asyncio.get_running_loop()
 
         async def prepare():
-            if not self.request_shutdown(server.app.state.engine):
+            setup = server.app.state.engine_setup
+            if (setup and setup.is_busy()) or not self.request_shutdown(server.app.state.engine):
                 print("VELVET_UPDATE=busy", flush=True)
                 return
             try:

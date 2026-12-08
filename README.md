@@ -57,6 +57,8 @@ PYTHONPATH=backend .venv/bin/python -m velvet --open
 
 Сценарии Playwright очищают данные сервера на порту 8765. Запускайте их только с выделенным временным каталогом.
 
+Для тестов архивов нужен 7‑Zip с поддержкой BCJ2. Тесты находят `7zz` или `7z` в `PATH`. Можно указать полный путь к исполняемому файлу через `VELVET_TEST_7ZIP`.
+
 ```sh
 .venv/bin/pip install -r backend/requirements-dev.txt
 .venv/bin/ruff check backend scripts
@@ -81,6 +83,8 @@ rustup target add x86_64-pc-windows-msvc
 ```
 
 Сценарий собирает интерфейс и Python sidecar, проверяет локальный ответ упакованного backend и создаёт установщик NSIS в `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. При сборке скачивается закреплённая версия 7‑Zip Extra и проверяется её SHA-256. Установщик также доступен из артефактов успешного workflow **Velvet Windows**. Контрольная сборка не подписана для автообновления.
+
+В состав Windows-сборки входят `7za.exe` и `License.txt` из 7‑Zip Extra 26.06. [Исходный код и официальный пакет 7‑Zip](https://github.com/ip7z/7zip/releases/tag/26.06)
 
 ## Аппаратная приёмка
 

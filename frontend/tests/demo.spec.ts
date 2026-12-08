@@ -198,3 +198,52 @@ test('advanced persona editor preserves settings and switches isolated profiles'
   await page.getByRole('button', { name: 'Создать', exact: true }).click();
   await expect(page.getByLabel('Активный персонаж').locator('option:checked')).toHaveText('Нина');
 });
+
+test('engine settings display detection, API feedback and import cancellation', async ({ page }) => {
+  const ollama = {
+    path: 'D:\\Программы\\Ollama', target: 'D:\\Папка Velvet\\Engines\\Ollama', version: '0.9.4',
+    endpoint: 'http://127.0.0.1:11434/api/version', status: 'detected',
+  };
+  const comfyui = {
+    path: null, target: 'D:\\Папка Velvet\\Engines\\ComfyUI', version: null,
+    endpoint: 'http://127.0.0.1:8188/system_stats', status: 'unconfigured',
+  };
+  let operation: { kind: string; action: string; cancellable: boolean } | null = null;
+  let stopImport: () => void = () => {};
+  await page.route('**/api/v1/engines', route => route.fulfill({ json: { enabled: true, engines: { ollama, comfyui }, operation } }));
+  await page.route('**/api/v1/engines/ollama/discover', route => {
+    expect(route.request().method()).toBe('POST');
+    ollama.status = 'connected';
+    return route.fulfill({ json: { message: 'Ollama подключён. Перезапустите Ollama.' } });
+  });
+  await page.route('**/api/v1/engines/ollama/probe', route => route.fulfill({ json: { version: '0.9.4' } }));
+  await page.route('**/api/v1/engines/comfyui/probe', route => route.fulfill({ status: 409, json: { message: 'Локальный API недоступен.' } }));
+  await page.route('**/api/v1/engines/comfyui/install', async route => {
+    operation = { kind: 'comfyui', action: 'install', cancellable: true };
+    await new Promise<void>(resolve => { stopImport = resolve; });
+    operation = null;
+    await route.fulfill({ status: 409, json: { message: 'Импорт ComfyUI отменён. Временные файлы удалены.' } });
+  });
+  await page.route('**/api/v1/engines/cancel', route => {
+    stopImport();
+    return route.fulfill({ json: { message: 'Отменяем импорт…' } });
+  });
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  await nav(page, 'Настройки');
+  const panel = page.getByRole('region', { name: 'Управление движками' });
+  const ollamaCard = panel.getByRole('group', { name: 'Ollama', exact: true });
+  const comfyCard = panel.getByRole('group', { name: 'ComfyUI', exact: true });
+  await expect(ollamaCard.getByText('D:\\Программы\\Ollama', { exact: true })).toBeVisible();
+  await ollamaCard.getByRole('button', { name: 'Подключить найденный' }).click();
+  await expect(ollamaCard.getByText('Подключён', { exact: true })).toBeVisible();
+  await ollamaCard.getByRole('button', { name: 'Проверить API' }).click();
+  await expect(ollamaCard.getByRole('status')).toContainText('API доступен');
+  await comfyCard.getByRole('button', { name: 'Проверить API' }).click();
+  await expect(comfyCard.getByRole('alert')).toContainText('Локальный API недоступен');
+  await comfyCard.getByRole('button', { name: 'Выбрать архив .7z' }).click();
+  await panel.getByRole('button', { name: 'Отменить импорт' }).click();
+  await expect(panel.getByRole('alert')).toContainText('Импорт ComfyUI отменён');
+  await expect(comfyCard.getByRole('button', { name: 'Выбрать архив .7z' })).toBeEnabled();
+});

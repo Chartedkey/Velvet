@@ -227,3 +227,5 @@ input[type=range] { width: 100%; }
 .storage-row { display: contents; }
 .storage-row dd { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .storage-paths dd button { flex-shrink: 0; }
+.engine-card { border-top: 1px solid var(--line); padding-top: 14px; }
+.engine-card h3 { margin: 0; font-size: 0.98rem; }

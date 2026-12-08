@@ -1,0 +1,151 @@
+"""Fixed Windows dialogs and operations used by Engine Setup Manager."""
+import ctypes
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from .engine_archive import EngineError
+
+OLLAMA_UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{44E83376-CE68-45EB-8FC1-493500EB558C}_is1"
+PICKER = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$owner = [Windows.Forms.Form]::new()
+$owner.TopMost = $true
+if ($env:VELVET_PICK_MODE -eq 'directory') {
+    $dialog = [Windows.Forms.FolderBrowserDialog]::new()
+    $dialog.Description = 'Velvet'
+    $dialog.ShowNewFolderButton = $false
+} else {
+    $dialog = [Windows.Forms.OpenFileDialog]::new()
+    $dialog.Title = 'Velvet'
+    $dialog.Filter = if ($env:VELVET_PICK_MODE -eq 'ollama') { 'OllamaSetup.exe|OllamaSetup.exe' } else { '7-Zip (*.7z)|*.7z' }
+    $dialog.CheckFileExists = $true
+}
+try {
+    if ($dialog.ShowDialog($owner) -eq [Windows.Forms.DialogResult]::OK) {
+        if ($env:VELVET_PICK_MODE -eq 'directory') { $dialog.SelectedPath } else { $dialog.FileName }
+    }
+} finally { $dialog.Dispose(); $owner.Dispose() }
+"""
+SIGNER = r"""
+$sig = Get-AuthenticodeSignature -LiteralPath $env:VELVET_ENGINE_PATH
+if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate) {
+    $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+}
+"""
+VERSION = r"""
+(Get-Item -LiteralPath $env:VELVET_ENGINE_PATH).VersionInfo.ProductVersion
+"""
+
+
+def powershell(script: str, values: dict[str, str], timeout: int):
+    program = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run(
+        [str(program), "-NoProfile", "-NonInteractive", "-STA", "-Command",
+         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; " + script],
+        env={**os.environ, **values}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding="utf-8", errors="replace", timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if result.returncode:
+        raise EngineError("Не удалось выполнить системную операцию Windows.")
+    return result.stdout.strip()
+
+
+def choose(mode: str) -> Path | None:
+    value = powershell(PICKER, {"VELVET_PICK_MODE": mode}, 600)
+    return Path(value) if value else None
+
+
+def local_path(path: Path) -> Path:
+    try:
+        if not path.is_absolute():
+            raise ValueError
+        if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", path.drive):
+            raise ValueError
+        resolved = path.resolve(strict=True)
+        if os.name == "nt" and (
+            not re.fullmatch(r"[A-Za-z]:", resolved.drive)
+            or ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(resolved.anchor)) not in (2, 3)
+        ):
+            raise ValueError
+        return resolved
+    except (OSError, ValueError, RuntimeError) as error:
+        raise EngineError("Выберите доступный путь на локальном диске Windows.") from error
+
+
+def run_ollama_setup(package: Path, target: Path):
+    publisher = powershell(SIGNER, {"VELVET_ENGINE_PATH": str(package)}, 60)
+    if publisher.casefold() != "ollama inc.":
+        raise EngineError("Подлинность OllamaSetup.exe не подтверждена Windows. Выберите официальный установщик Ollama.")
+    # The official Inno script can pass its destination to cmd.exe in a post-install action.
+    if any(char in str(target) for char in '"&|<>^%!()\r\n'):
+        raise EngineError("В пути установки Ollama есть символы, несовместимые с официальным установщиком.")
+    completed = subprocess.run([str(package), f"/DIR={target}", "/NORESTART"], cwd=target)
+    if completed.returncode:
+        raise EngineError(f"Установщик Ollama завершился с кодом {completed.returncode}. Проверьте его окно и целевую папку.")
+
+
+def installed_ollama() -> dict[Path, str | None]:
+    import winreg
+
+    found = {}
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, OLLAMA_UNINSTALL, 0, winreg.KEY_READ | view) as key:
+                try:
+                    location = winreg.QueryValueEx(key, "InstallLocation")[0]
+                except FileNotFoundError:
+                    try:
+                        location = winreg.QueryValueEx(key, "Inno Setup: App Path")[0]
+                    except FileNotFoundError:
+                        location = ""
+                path = Path(location)
+                try:
+                    version = winreg.QueryValueEx(key, "DisplayVersion")[0]
+                except FileNotFoundError:
+                    version = None
+                found[path] = version
+        except FileNotFoundError:
+            continue
+    return found
+
+
+def ollama_version(executable: Path):
+    for path, version in installed_ollama().items():
+        if version and path.resolve() == executable.parent:
+            return version
+    return powershell(VERSION, {"VELVET_ENGINE_PATH": str(executable)}, 12) or None
+
+
+def set_ollama_models(path: Path):
+    import winreg
+
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "OLLAMA_MODELS", 0, winreg.REG_SZ, str(path))
+    result = ctypes.c_size_t()
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, ctypes.c_wchar_p("Environment"), 2, 2000,
+                                              ctypes.byref(result))
+
+
+def read_locked(path: Path):
+    if os.name != "nt":
+        return path.open("rb")
+
+    import msvcrt
+    from ctypes import wintypes
+
+    create = ctypes.windll.kernel32.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    # Lock out writes and renames while Authenticode/7-Zip opens the same path for reading.
+    handle = create(str(path), 0x80000000, 1, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise EngineError("Исходный файл недоступен. Закройте программы, которые могут его изменять.")
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    return os.fdopen(descriptor, "rb")

@@ -44,8 +44,11 @@ jobs:
           $Version = (Get-Content frontend/package.json | ConvertFrom-Json).version
           $Expected = if ($env:CHANNEL -eq 'stable') { '^\d+\.\d+\.\d+$' } else { '^\d+\.\d+\.\d+-test\.[1-9]\d*$' }
           if ($Version -notmatch $Expected) { throw 'Application version does not match the selected release channel.' }
-          gh release view "v$Version" *> $null
-          if ($LASTEXITCODE -eq 0) { throw "Release v$Version already exists." }
+          $Headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $ReleaseUrl = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/v$Version"
+          $null = Invoke-RestMethod $ReleaseUrl -Headers $Headers -SkipHttpErrorCheck -StatusCodeVariable ReleaseStatus
+          if ($ReleaseStatus -eq 200) { throw "Release v$Version already exists." }
+          if ($ReleaseStatus -ne 404) { throw "Could not check the release tag (HTTP $ReleaseStatus)." }
           "VELVET_RELEASE_VERSION=$Version" >> $env:GITHUB_ENV
       - run: |
           py -3.12 -m venv .venv

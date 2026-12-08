@@ -78,6 +78,10 @@ engine.dispose()
         }
         $Layout = Invoke-RestMethod "$Url/api/v1/storage" -WebSession $VelvetSession
         if ($Layout.root -ne $Root -or $Layout.folders.core -ne $Core) { throw 'Unexpected storage layout.' }
+        $EngineSetup = Invoke-RestMethod "$Url/api/v1/engines" -WebSession $VelvetSession
+        if (!$EngineSetup.enabled -or $EngineSetup.engines.comfyui.target -ne (Join-Path $Root 'Engines/ComfyUI')) {
+            throw 'The packaged Engine Setup Manager did not use the installed storage root.'
+        }
         foreach ($Directory in @('Core','Data','Engines/Ollama','Engines/ComfyUI','Models','Workflows','Backups','Cache','Logs')) {
             if (!(Test-Path (Join-Path $Root $Directory) -PathType Container)) { throw "Missing $Directory" }
         }

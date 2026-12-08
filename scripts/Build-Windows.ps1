@@ -5,6 +5,23 @@ $Python = Join-Path $PWD '.venv/Scripts/python.exe'
 $Target = 'x86_64-pc-windows-msvc'
 $TauriCli = Join-Path $PWD 'frontend/node_modules/@tauri-apps/cli/tauri.js'
 $Sidecar = 'desktop/src-tauri/binaries'
+$SevenZip = Join-Path $PWD 'desktop/src-tauri/target/7zip-26.06'
+$SevenZipArchive = Join-Path $SevenZip '7z2606-extra.7z'
+$SevenZipHash = '396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104'
+New-Item -ItemType Directory -Force $SevenZip | Out-Null
+if (!(Test-Path $SevenZipArchive) -or (Get-FileHash $SevenZipArchive).Hash -ne $SevenZipHash) {
+    Invoke-WebRequest 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z' -OutFile $SevenZipArchive
+}
+if ((Get-FileHash $SevenZipArchive).Hash -ne $SevenZipHash) { throw 'Unexpected 7-Zip Extra SHA-256.' }
+$Bootstrap = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+if (Test-Path $Bootstrap) {
+    & $Bootstrap x -y "-o$SevenZip" $SevenZipArchive 'x64/7za.exe' 'License.txt'
+} else {
+    & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf $SevenZipArchive -C $SevenZip 'x64/7za.exe' 'License.txt'
+}
+if ($LASTEXITCODE -or !(Test-Path "$SevenZip/x64/7za.exe") -or !(Test-Path "$SevenZip/License.txt")) {
+    throw 'Could not extract the x64 decoder from the verified 7-Zip Extra package.'
+}
 
 npm --prefix frontend ci
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -18,8 +35,17 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     --add-data "$(Join-Path $PWD 'frontend/package.json'):frontend" `
     --add-data "$(Join-Path $PWD 'backend/alembic'):alembic" `
     --add-data "$(Join-Path $PWD 'config'):config" `
+    --add-data "${SevenZip}/x64/7za.exe:7zip" --add-data "${SevenZip}/License.txt:7zip" `
     --collect-submodules uvicorn --collect-data alembic scripts/backend_entry.py
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $env:VELVET_TEST_7ZIP = Join-Path $SevenZip 'x64/7za.exe'
+    $env:PYTHONPATH = Join-Path $PWD 'backend'
+    & $Python -m pytest -q backend/tests/test_engine_setup.py
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Remove-Item Env:VELVET_TEST_7ZIP
+}
 
 # Confirm that the bundled Python runtime starts, migrates, and serves the browser UI.
 $Directory = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())

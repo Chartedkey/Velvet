@@ -4,10 +4,11 @@ import io
 import os
 import secrets
 import sqlite3
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -22,6 +23,7 @@ from .ai_lab.registry import Identifier, ModelRegistry
 from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_database, put, records, remove, select_persona
 from .demo import DEMO
 from .desktop_control import UpdateGate
+from .engines import EngineError, EngineSetup, engine_issue
 from .jobs import ACTIVE, Jobs, identifier, public_job, stamp
 from .personas.configuration import catalog, resolve_settings
 from .personas.models import Persona
@@ -77,6 +79,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     app = FastAPI(title="Velvet Demo", version=app_version(), lifespan=lifespan)
     app.state.update_gate = UpdateGate()
     app.state.storage = storage
+    app.state.engine_setup = EngineSetup(storage) if storage is not None and os.name == "nt" else None
     prefix = "/api/v1"
 
     @app.exception_handler(HTTPException)
@@ -558,6 +561,35 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             fail("desktop_required", "Обновления доступны в установленном Velvet для Windows.", 404)
         print("VELVET_OPEN_UPDATES", flush=True)
         return {"opened": True}
+
+    @app.get(prefix + "/engines")
+    def engine_status():
+        manager = app.state.engine_setup
+        try:
+            return manager.status() if manager else {"enabled": False}
+        except (EngineError, OSError) as error:
+            fail("engine_setup", engine_issue(error), 409)
+
+    @app.post(prefix + "/engines/cancel")
+    def cancel_engine_import():
+        manager = app.state.engine_setup
+        if manager is None:
+            fail("desktop_required", "Управление движками доступно в установленном Velvet для Windows.", 404)
+        try:
+            manager.request_cancel()
+            return {"message": "Отменяем импорт…"}
+        except EngineError as error:
+            fail("engine_setup", engine_issue(error), 409)
+
+    @app.post(prefix + "/engines/{kind}/{action}")
+    def engine_setup(kind: Literal["ollama", "comfyui"], action: Literal["install", "attach", "discover", "open", "probe"]):
+        manager = app.state.engine_setup
+        if manager is None:
+            fail("desktop_required", "Управление движками доступно в установленном Velvet для Windows.", 404)
+        try:
+            return manager.run(kind, action)
+        except (EngineError, OSError, subprocess.SubprocessError) as error:
+            fail("engine_setup", engine_issue(error), 409)
 
     @app.get(prefix + "/diagnostics")
     def diagnose():

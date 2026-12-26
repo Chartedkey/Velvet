@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import socket
 import sqlite3
@@ -14,7 +15,9 @@ import psutil
 import uvicorn
 
 from .app import create_app
-from .storage import StorageError, control_home, desktop_lease, prepare_desktop
+from .maintenance import run_command
+from .storage import MissingDatabase, Storage, StorageError, control_home, desktop_lease, prepare_desktop
+from .support import record
 
 
 class LocalServer(uvicorn.Server):
@@ -24,6 +27,7 @@ class LocalServer(uvicorn.Server):
         await super().startup(sockets=sockets)
         if self.started and self.desktop:
             self.app.state.update_gate.listen(self)
+            record(self.app.state.storage, "velvet", "ready")
         if self.started and sockets:
             print(f"VELVET_URL=http://127.0.0.1:{sockets[0].getsockname()[1]}", flush=True)
 
@@ -34,15 +38,28 @@ def main():
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--parent-pid", type=int)
     parser.add_argument("--desktop-core", type=Path)
+    parser.add_argument("--support", choices=["collect", "find", "restore", "new"])
     args = parser.parse_args()
+    if args.support:
+        if not args.desktop_core:
+            parser.error("--support requires --desktop-core")
+        run_command(args.desktop_core, args.support)
+        return
     if args.desktop_core and "VELVET_DATA_DIR" not in os.environ:
         home = control_home()
+        storage = Storage(args.desktop_core.resolve().parent)
+        record(storage, "velvet", "start")
         try:
             with desktop_lease(home):
-                run_server(args, prepare_desktop(args.desktop_core, home))
+                layout = prepare_desktop(args.desktop_core, home)
+                record(layout, "storage", "check")
+                run_server(args, layout)
+                record(layout, "velvet", "stop")
         except (StorageError, OSError, sqlite3.Error) as error:
             message = str(error) if isinstance(error, StorageError) else "Не удалось подготовить хранилище Velvet."
-            print("VELVET_STORAGE_ERROR=" + message, flush=True)
+            missing = isinstance(error, MissingDatabase)
+            record(storage, "storage", "missing" if missing else "check", "error")
+            print("VELVET_STORAGE_ERROR=" + json.dumps({"message": message, "missing": missing}), flush=True)
             sys.exit(1)
     else:
         run_server(args)
@@ -82,6 +99,7 @@ def run_server(args, storage=None):
             Thread(target=watch_owner, daemon=True).start()
         server.run(sockets=[listener])
         if not server.started:
+            record(storage, "backend", "startup", "error")
             sys.exit(1)
         if server.desktop and app.state.update_gate.draining:
             print("VELVET_STOPPED", flush=True)

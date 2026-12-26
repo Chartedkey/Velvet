@@ -6,6 +6,7 @@ from threading import Thread
 
 from .db import records
 from .jobs import ACTIVE
+from .support import record
 from .storage import StorageError, backup_before_update
 
 
@@ -29,6 +30,7 @@ class UpdateGate:
         async def prepare():
             setup = server.app.state.engine_setup
             if (setup and setup.is_busy()) or not self.request_shutdown(server.app.state.engine):
+                record(server.app.state.storage, "updater", "prepare", "busy")
                 print("VELVET_UPDATE=busy", flush=True)
                 return
             try:
@@ -36,9 +38,11 @@ class UpdateGate:
                     raise StorageError("Для обновления требуется установленный Velvet.")
                 await asyncio.to_thread(backup_before_update, server.app.state.storage)
             except (StorageError, OSError, sqlite3.Error):
+                record(server.app.state.storage, "storage", "backup", "error")
                 self.draining = False
                 print("VELVET_UPDATE=backup-error", flush=True)
                 return
+            record(server.app.state.storage, "storage", "backup")
             print("VELVET_UPDATE=ready", flush=True)
             server.should_exit = True
 
@@ -49,5 +53,9 @@ class UpdateGate:
             for line in sys.stdin:
                 if line.strip() == "prepare-update":
                     loop.call_soon_threadsafe(schedule)
+                elif line.startswith("updater "):
+                    parts = line.split()
+                    if len(parts) == 3:
+                        record(server.app.state.storage, *parts)
 
         Thread(target=read_commands, daemon=True).start()

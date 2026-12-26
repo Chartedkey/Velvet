@@ -2,6 +2,27 @@
 <html lang="ru"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Velvet · запуск</title>
-<style>body{display:grid;place-items:center;min-height:95vh;margin:0;background:#18141d;color:#eacdfe;font:1rem "Segoe UI",sans-serif}main{text-align:center}h1{font:3rem Georgia,serif}</style>
-</head><body><main><h1>Velvet.</h1><p id="status">Запускаем локальное демо…</p></main>
-<script src="/startup.js"></script></body></html>
+<link rel="stylesheet" href="/support.css">
+</head><body><main>
+<header>Velvet</header>
+<h1 id="title">Запускаем Velvet…</h1>
+<p id="status" role="status"></p>
+<section id="recovery" hidden>
+  <p>Если диск был отключён, подключи его и перезапусти Velvet. Для восстановления выбери прежнюю папку Velvet или копию базы SQLite.</p>
+  <div class="actions">
+    <button class="primary" data-action="find">Найти хранилище</button>
+    <button data-action="restore">Восстановить из копии</button>
+    <button data-action="new">Создать новую базу</button>
+  </div>
+  <div id="confirmation" hidden>
+    <p id="question"></p>
+    <button class="primary" id="confirm">Подтвердить</button>
+    <button id="cancel">Отмена</button>
+  </div>
+</section>
+<footer id="help" hidden>
+  <button data-action="collect">Собрать журналы</button>
+  <button data-action="close">Закрыть Velvet</button>
+</footer>
+<p id="result" role="status"></p>
+</main><script src="/startup.js"></script></body></html>

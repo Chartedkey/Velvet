@@ -19,7 +19,7 @@ if ($env:VELVET_PICK_MODE -eq 'directory') {
 } else {
     $dialog = [Windows.Forms.OpenFileDialog]::new()
     $dialog.Title = 'Velvet'
-    $dialog.Filter = if ($env:VELVET_PICK_MODE -eq 'ollama') { 'OllamaSetup.exe|OllamaSetup.exe' } else { '7-Zip (*.7z)|*.7z' }
+    $dialog.Filter = if ($env:VELVET_PICK_MODE -eq 'ollama') { 'OllamaSetup.exe|OllamaSetup.exe' } elseif ($env:VELVET_PICK_MODE -eq 'backup') { 'Velvet SQLite|*.sqlite3' } else { '7-Zip (*.7z)|*.7z' }
     $dialog.CheckFileExists = $true
 }
 try {
@@ -35,7 +35,14 @@ if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate) {
 }
 """
 VERSION = r"""
-(Get-Item -LiteralPath $env:VELVET_ENGINE_PATH).VersionInfo.ProductVersion
+$file = Get-Item -LiteralPath $env:VELVET_ENGINE_PATH
+$file.VersionInfo.ProductVersion
+$file.VersionInfo.FileVersion
+$app = Join-Path $file.DirectoryName 'ollama app.exe'
+if (Test-Path -LiteralPath $app -PathType Leaf) {
+    (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+    (Get-Item -LiteralPath $app).VersionInfo.FileVersion
+}
 """
 
 
@@ -93,29 +100,39 @@ def installed_ollama() -> dict[Path, str | None]:
     for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, OLLAMA_UNINSTALL, 0, winreg.KEY_READ | view) as key:
-                try:
-                    location = winreg.QueryValueEx(key, "InstallLocation")[0]
-                except FileNotFoundError:
+                def value(name):
                     try:
-                        location = winreg.QueryValueEx(key, "Inno Setup: App Path")[0]
+                        return winreg.QueryValueEx(key, name)[0] or ""
                     except FileNotFoundError:
-                        location = ""
+                        return ""
+
+                location = value("InstallLocation") or value("Inno Setup: App Path")
+                if not location and value("UninstallString"):
+                    uninstaller = Path(value("UninstallString").strip('"'))
+                    if uninstaller.is_absolute() and uninstaller.name.lower().startswith("unins"):
+                        location = uninstaller.parent
                 path = Path(location)
-                try:
-                    version = winreg.QueryValueEx(key, "DisplayVersion")[0]
-                except FileNotFoundError:
-                    version = None
-                found[path] = version
+                found[path] = value("DisplayVersion") or found.get(path)
         except FileNotFoundError:
             continue
     return found
 
 
 def ollama_version(executable: Path):
+    # Only read file metadata. An attached executable is not trusted to run.
+    def parse(value):
+        match = re.fullmatch(r"v?(\d+\.\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)", value.strip())
+        if match and match[1] not in {"0.0.0", "0.0.0.0"}:
+            return match[1]
+        return None
+
     for path, version in installed_ollama().items():
-        if version and path.resolve() == executable.parent:
-            return version
-    return powershell(VERSION, {"VELVET_ENGINE_PATH": str(executable)}, 12) or None
+        if version and path.is_absolute() and path.resolve() == executable.parent and parse(version):
+            return parse(version)
+    for line in powershell(VERSION, {"VELVET_ENGINE_PATH": str(executable)}, 12).splitlines():
+        if parsed := parse(line):
+            return parsed
+    return None
 
 
 def set_ollama_models(path: Path):

@@ -247,3 +247,60 @@ test('engine settings display detection, API feedback and import cancellation', 
   await expect(panel.getByRole('alert')).toContainText('Импорт ComfyUI отменён');
   await expect(comfyCard.getByRole('button', { name: 'Выбрать архив .7z' })).toBeEnabled();
 });
+
+test('desktop journal actions keep archives and require confirmation for cleanup', async ({ page }) => {
+  const calls: string[] = [];
+  await page.route('**/api/v1/storage', route => route.fulfill({ json: {
+    root: 'D:\\Velvet', folders: {}, free_bytes: 1000000000, can_open: true,
+  } }));
+  await page.route('**/api/v1/desktop/logs/**', route => {
+    expect(route.request().method()).toBe('POST');
+    calls.push(route.request().url().split('/logs/')[1]);
+    return route.fulfill({ json: { message: 'Архив ZIP сохранён.' } });
+  });
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  await nav(page, 'Настройки');
+  await page.getByRole('button', { name: 'Собрать журналы' }).click();
+  await expect(page.getByText('Архив ZIP сохранён.')).toBeVisible();
+  await page.getByRole('button', { name: 'Открыть папку журналов' }).click();
+  const clear = page.getByRole('button', { name: 'Очистить журналы' });
+  page.once('dialog', dialog => dialog.dismiss());
+  await clear.click();
+  expect(calls).toEqual(['collect', 'open']);
+  page.once('dialog', dialog => dialog.accept());
+  await clear.click();
+  await expect.poll(() => calls).toEqual(['collect', 'open', 'clear?confirmed=true']);
+});
+
+test('startup error, maintenance and recovery work without a running API', async ({ page }) => {
+  const calls: string[] = [];
+  await page.exposeFunction('recordMaintenance', (name: string) => calls.push(name));
+  await page.addInitScript(() => {
+    Object.assign(window, { __TAURI__: { core: { invoke: async (method: string, args: { action: string }) => {
+      if (method !== 'maintenance') throw Error();
+      await (window as unknown as { recordMaintenance: (name: string) => Promise<void> }).recordMaintenance(args.action);
+      return 'Операция завершена';
+    } } } });
+  });
+  await page.route('**/api/**', route => route.abort());
+  await page.goto('/starting.html?error=Сохранённая+база+Velvet+недоступна.&missing=1');
+  await expect(page.getByText('Сохранённая база Velvet недоступна.')).toBeVisible();
+  const create = page.getByRole('button', { name: 'Создать новую базу' });
+  await create.click();
+  await page.getByRole('button', { name: 'Отмена' }).click();
+  expect(calls).toHaveLength(0);
+  for (const label of ['Найти хранилище', 'Восстановить из копии', 'Создать новую базу']) {
+    await page.getByRole('button', { name: label }).click();
+    await page.getByRole('button', { name: 'Подтвердить' }).click();
+    await expect(page.getByText('Операция завершена')).toBeVisible();
+  }
+  await page.goto('/starting.html?error=Занято');
+  await expect(create).toBeHidden();
+  await page.getByRole('button', { name: 'Собрать журналы' }).click();
+  await expect(page.getByText('Операция завершена')).toBeVisible();
+  await page.goto('/support.html');
+  await expect(page.getByText('Операция завершена')).toBeVisible();
+  expect(calls).toEqual(['find', 'restore', 'new', 'collect', 'collect']);
+});

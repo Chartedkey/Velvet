@@ -2,6 +2,7 @@
 
 mod backend;
 mod github_releases;
+mod support;
 mod updates;
 
 use tauri::{
@@ -48,6 +49,7 @@ fn main() {
         .manage(backend::Backend::default())
         .manage(updates::UpdaterState::default())
         .invoke_handler(tauri::generate_handler![
+            support::maintenance,
             updates::update_status,
             updates::configure_updates,
             updates::remove_token,
@@ -56,10 +58,13 @@ fn main() {
         ])
         .setup(|app| {
             let item = MenuItem::with_id(app, "updates", "Обновления…", true, None::<&str>)?;
-            app.set_menu(Menu::with_items(app, &[&item])?)?;
+            let logs = MenuItem::with_id(app, "support", "Собрать журналы", true, None::<&str>)?;
+            app.set_menu(Menu::with_items(app, &[&item, &logs])?)?;
             app.on_menu_event(|app, event| {
                 if event.id().as_ref() == "updates" {
                     open_updates(app);
+                } else if event.id().as_ref() == "support" {
+                    support::open(app);
                 }
             });
             backend::start(app.handle());

@@ -23,6 +23,10 @@ class StorageError(RuntimeError):
     pass
 
 
+class MissingDatabase(StorageError):
+    pass
+
+
 @dataclass(frozen=True)
 class Storage:
     root: Path
@@ -190,6 +194,8 @@ def prepare_desktop(core: Path, home: Path) -> Storage:
     data = layout.folder("data")
     target_db = data / DATABASE
     if saved:
+        if not target_db.exists() and not target_db.is_symlink():
+            raise MissingDatabase("Сохранённая база Velvet недоступна. Проверьте диск и каталог данных.")
         if not target_db.is_file() or target_db.is_symlink() or not target_db.resolve().is_relative_to(data.resolve()):
             raise StorageError("Сохранённая база Velvet недоступна. Проверьте диск и каталог данных.")
     if shutil.disk_usage(root).free < MIN_FREE:

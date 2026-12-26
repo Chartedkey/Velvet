@@ -1,6 +1,5 @@
 """Local engine setup. The configured paths are separate from inference providers."""
 import json
-import logging
 import os
 import re
 import shutil
@@ -123,6 +122,7 @@ class EngineSetup:
         self.lock = Lock()
         self.running: dict | None = None
         self.cancel = Event()
+        self.ollama_metadata = {}
 
     def target(self, kind: str) -> Path:
         return self.storage.folder("engines") / NAMES[kind]
@@ -185,9 +185,21 @@ class EngineSetup:
             path = Path(saved["path"]) if saved else detected
             available = bool(path and path.is_dir() and ((kind == "ollama" and (path / "ollama.exe").is_file())
                                                         or (kind == "comfyui" and portable(path))))
+            if saved:
+                version = saved.get("version")
+            if kind == "ollama" and available and os.name == "nt":
+                # Refresh previously unknown versions without modifying engines.json.
+                try:
+                    exe = path / "ollama.exe"
+                    key = (exe, exe.stat().st_mtime_ns, path.stat().st_mtime_ns)
+                    if key not in self.ollama_metadata and exe.resolve() == exe:
+                        self.ollama_metadata = {key: windows.ollama_version(exe)}
+                    version = self.ollama_metadata.get(key) or version
+                except (EngineError, OSError, subprocess.SubprocessError):
+                    pass
             rows[kind] = {
                 "path": str(path) if path else None, "target": str(self.target(kind)),
-                "version": saved.get("version") if saved else version, "endpoint": ENDPOINTS[kind],
+                "version": version, "endpoint": ENDPOINTS[kind],
                 "status": ("connected" if available else "missing") if saved else ("detected" if available else "unconfigured"),
             }
         return {"enabled": True, "engines": rows, "operation": operation}
@@ -346,5 +358,4 @@ def engine_issue(error: Exception):
         return str(error)
     if isinstance(error, subprocess.TimeoutExpired):
         return "Системная операция Windows превысила время ожидания. Повторите попытку."
-    logging.getLogger(__name__).debug("Engine setup filesystem error", exc_info=error)
     return "Не удалось завершить операцию. Проверьте права записи, свободное место и доступность пути."

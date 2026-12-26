@@ -17,6 +17,8 @@ from .engines import ENDPOINTS, NAMES, EngineError, EngineSetup, portable, probe
 class Preferences(StrictModel):
     auto_start: StrictBool = True
     stop_on_exit: StrictBool = True
+    keep_alive: int = Field(default=120, strict=True, ge=-1, le=86400)
+    monitor: StrictBool = True
     selection: str | None = Field(default=None, min_length=1, max_length=256)
 
 

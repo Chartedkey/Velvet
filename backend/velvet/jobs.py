@@ -1,8 +1,12 @@
 import asyncio
 import json
+import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .ai_lab.ollama import MemoryLimit
+from .ai_lab.resource import ResourceManager
+from .engines import EngineError
 from .db import get, put
 from .providers import PROFILES, MockProvider
 from .support import record
@@ -20,12 +24,75 @@ ACTIVE = {"queued", "running"}
 
 
 class Jobs:
-    def __init__(self, engine, storage=None):
+    def __init__(self, engine, storage=None, manager=None):
         self.storage = storage
         self.engine = engine
         self.slot = asyncio.Lock()
         self.tasks = set()
         self.provider = MockProvider()
+        self.resources = ResourceManager(manager) if manager else None
+        # Test prompts are held only by the active coroutine. Results never enter the persona DB.
+        self.tests = {}
+        self.cancels = {}
+        self.test_tasks = {}
+
+    def test_text(self, body):
+        if not self.resources:
+            raise EngineError("Тест доступен в установленном Velvet для Windows.")
+        if self.resources.state == "blocked":
+            raise EngineError("Проверьте освобождение памяти в разделе «Обзор».")
+        if len(self.cancels) >= 4:
+            raise EngineError("Очередь заполнена. Дождитесь завершения теста.")
+        for key in list(self.tests):
+            if key not in self.cancels and len(self.tests) >= 12:
+                del self.tests[key]
+        key = uuid4().hex
+        job = self.tests[key] = {"id": key, "status": "queued", "phase": "queued", "text": "",
+                                 "error": None, "metrics": {}, "created": time.monotonic()}
+        cancel = self.cancels[key] = asyncio.Event()
+        task = asyncio.create_task(self.run_test(job, body, cancel))
+        self.test_tasks[key] = task
+        task.add_done_callback(lambda _: self.test_tasks.pop(key, None))
+        return key
+
+    def cancel_test(self, key):
+        signal = self.cancels.get(key)
+        if not signal:
+            return False
+        signal.set()
+        if self.tests[key]["phase"] == "queued":
+            self.test_tasks[key].cancel()
+            self.tests[key].update(phase="cancelled", status="cancelled")
+            self.cancels.pop(key, None)
+        return True
+
+    async def run_test(self, job, body, cancel):
+        try:
+            await self.resources.execute(job, body, cancel)
+            job["status"] = "cancelled" if cancel.is_set() else "completed"
+        except Exception as error:
+            if isinstance(error, MemoryLimit):
+                record(self.storage, "resources", "oom", "error")
+            job.update(status="failed", error=str(error) if isinstance(error, EngineError)
+                       else "Нет корректного ответа Ollama. Проверьте локальный API и модель.")
+        finally:
+            job["metrics"]["total_ms"] = round((time.monotonic() - job.get("started", job["created"])) * 1000)
+            job["phase"] = job["status"]
+            self.cancels.pop(job["id"], None)
+            result = {"failed": "error", "cancelled": "cancelled"}.get(job["status"], "ok")
+            record(self.storage, "resources", "text", result)
+
+    async def test_events(self, key):
+        previous = None
+        while key in self.tests:
+            job = self.tests[key]
+            data = json.dumps(job, ensure_ascii=False)
+            if data != previous:
+                yield f"data: {data}\n\n"
+                previous = data
+            if job["status"] not in ACTIVE:
+                return
+            await asyncio.sleep(0.08)
 
     def create(self, connection, kind, params, profile):
         return put(connection, "jobs", {
@@ -46,9 +113,13 @@ class Jobs:
         return None
 
     async def close(self):
+        for event in self.cancels.values():
+            event.set()
         for task in self.tasks:
             task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*self.tasks, *self.test_tasks.values(), return_exceptions=True)
+        if self.resources:
+            await self.resources.close()
 
     async def run(self, job):
         job_id = job["id"]
@@ -114,7 +185,6 @@ class Jobs:
             if job["status"] not in ACTIVE:
                 return
             await asyncio.sleep(0.08)
-
 
 def public_job(job):
     return {key: value for key, value in job.items() if key not in {"params", "_persona"}}

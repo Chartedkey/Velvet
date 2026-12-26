@@ -49,6 +49,14 @@ def ollama_entries(route):
     return items
 
 
+def local_ollama_name(item):
+    name = model_name(item.get("name") or item.get("model"))
+    if (not name or item.get("remote_host") or item.get("remote_model")
+            or re.search(r"[:_-]cloud(?:$|[:_-])", name, re.I)):
+        return None
+    return name
+
+
 def ollama_catalog():
     installed = ollama_entries("/api/tags")
     try:
@@ -58,9 +66,8 @@ def ollama_catalog():
     models = []
     skipped = 0
     for item in installed:
-        name = model_name(item.get("name") or item.get("model"))
-        if (not name or item.get("remote_host") or item.get("remote_model")
-                or re.search(r"[:_-]cloud(?:$|[:_-])", name, re.I)):
+        name = local_ollama_name(item)
+        if not name:
             skipped += 1
             continue
         details = item.get("details")

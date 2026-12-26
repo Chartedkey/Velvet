@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowRight, ArrowUp, Camera, ChevronDown, Coffee, Copy, Images, Menu, MessageCircle,
+  ArrowRight, ArrowUp, Camera, ChevronDown, Coffee, Copy, FlaskConical, Images, Menu, MessageCircle,
   Moon, PanelRight, Pin, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, UserRound, X,
 } from 'lucide-react';
 import { API, dateLabel, emptyImage, portrait, readDraft, request } from './api';
 import type { ImageParams, Job, Settings, State } from './api';
 import { CharacterEditor } from './character';
 import { activeJob, EmptyCharacter, Gallery, MemoryView, Modal, SettingsView, Studio } from './views';
+import { LabView, MonitorPanel, useLab } from './lab';
 import './style.css';
+import './lab.css';
 
 // Do not transmit error text, stack traces, component props or URLs.
 function reportFailure(kind: 'exception' | 'rejection') {
@@ -19,7 +21,7 @@ window.addEventListener('unhandledrejection', () => reportFailure('rejection'));
 
 const navigation = [
   ['chat', 'Чат', MessageCircle], ['profile', 'Профиль', UserRound], ['studio', 'Студия', Sparkles],
-  ['gallery', 'Галерея', Images], ['memory', 'Память', Pin], ['settings', 'Настройки', Settings2],
+  ['gallery', 'Галерея', Images], ['memory', 'Память', Pin], ['lab', 'Тестирование ИИ', FlaskConical], ['settings', 'Настройки', Settings2],
 ] as const;
 type Page = typeof navigation[number][0] | 'welcome' | 'wizard';
 
@@ -180,6 +182,7 @@ function App() {
     void mutate('/settings', 'PUT', { profile: settings.profile, hardware: settings.hardware, panel: settings.panel });
   }
 
+  const lab = useLab(!!state, page === 'lab');
   const character = state?.character;
   const narrow = window.matchMedia('(max-width: 480px)').matches;
   const panelOpen = narrow ? mobilePanel : !!state?.settings.panel;
@@ -208,7 +211,8 @@ function App() {
         <button key={key} className={page === key ? 'nav-active' : ''} aria-current={page === key ? 'page' : undefined}
           onClick={() => go(key)}><Icon size={19} strokeWidth={1.7} />{label}</button>)}</nav>
       <div className="sidebar-bottom">
-        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>Демо · без подключения к AI</small></div></div>
+        <MonitorPanel lab={lab} open={() => go('lab')} />
+        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>Чат и студия · демо</small></div></div>
         <button className="sidebar-profile" onClick={() => go(character ? 'profile' : 'settings')}>
           <span className="avatar">{character ? <img src={portrait(character)} alt="" /> : <UserRound size={17} />}</span>
           <span><strong>{character?.name ?? 'Velvet'}</strong><small>{character ? 'Ваш персонаж' : 'Настройки приложения'}</small></span><ChevronDown size={14} />
@@ -219,7 +223,7 @@ function App() {
       <header className="topbar">
         <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
         <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
-        <span className="pill top-pill"><Sparkles size={13} /> Демо-режим</span>
+        <span className="pill top-pill"><Sparkles size={13} /> {page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
         {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
           onClick={togglePanel}><PanelRight size={19} /></button>}
       </header>
@@ -229,6 +233,7 @@ function App() {
         <button className="icon-btn" aria-label="Закрыть уведомление" onClick={() => { setError(''); setNotice(''); }}><X size={17} /></button>
       </div>}
       {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
+      {state && <LabView visible={page === 'lab'} lab={lab} settings={() => go('settings')} />}
       {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
       {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor key={page + (state.character?.persona_id ?? "")} state={state} wizard={page === 'wizard'}
         onBack={onWizardBack} refresh={refresh} onReplace={() => go('wizard')} onSave={async form => {

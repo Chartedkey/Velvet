@@ -26,7 +26,7 @@ EVENTS = {
     "frontend": {"exception", "rejection"},
     "storage": {"check", "missing", "new", "find", "restore", "backup"},
     "updater": {"checking", "available", "current", "download", "install", "check", "prepare"},
-    "resources": {"mock_oom", "mock_job"},
+    "resources": {"mock_oom", "mock_job", "text", "load", "release", "blocked", "recover", "oom"},
     "ollama": ENGINE_EVENTS, "comfyui": ENGINE_EVENTS,
 }
 RESULTS = {"ok", "error", "cancelled", "busy", "timeout"}
@@ -144,7 +144,7 @@ def hardware(storage, notes):
 def collect(storage: Storage) -> Path:
     now = datetime.now(timezone.utc)
     folder = log_folder(storage)
-    notes = [f"Velvet {app_version()} · {now:%Y-%m-%d %H:%M UTC}", "Режим генерации: демо."]
+    notes = [f"Velvet {app_version()} · {now:%Y-%m-%d %H:%M UTC}", "Чат и студия работают в деморежиме. Текстовый тест использует локальную Ollama."]
     grouped = history(folder, now, notes)
     system = {"velvet": app_version(), "os": platform.system(), "os_version": numeric_version(platform.version()),
               "python": platform.python_version()}

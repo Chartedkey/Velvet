@@ -1,0 +1,259 @@
+"""One real GPU owner for the lifetime of the desktop process (see desktop_lease)."""
+import asyncio
+import time
+from contextlib import suppress
+
+import httpx
+
+from ..engine_catalog import local_ollama_name, ollama_entries
+from ..engine_runtime import owns_listener
+from ..engines import EngineError
+from ..support import record
+from . import ollama
+from .ollama import MemoryLimit, number
+from .telemetry import MIB, Monitor
+
+VRAM_RESERVE = 1024
+RAM_RESERVE = 8192
+SAMPLE_INTERVAL = 0.25
+RELEASE_TIMEOUT = 30
+INFERENCE_TIMEOUT = 600
+
+
+def check_capacity(sample, needed=0):
+    gpu = sample["gpu"]
+    if gpu["source"] != "nvml":
+        raise EngineError("NVML недоступна. Проверьте драйвер NVIDIA и повторите проверку.")
+    if sample["ram_free"] < RAM_RESERVE:
+        raise MemoryLimit("Свободно менее 8 ГиБ RAM. Закройте лишние приложения.")
+    if gpu["free"] < needed + VRAM_RESERVE:
+        raise MemoryLimit(f"Свободно {gpu['free']} МиБ VRAM. Оценка с резервом — {needed + VRAM_RESERVE} МиБ. "
+                          "Уменьшите контекст или освободите видеопамять.")
+
+
+def installed(name):
+    item = next((x for x in ollama_entries("/api/tags") if local_ollama_name(x) == name), {})
+    size = number(item, "size")
+    if not size:
+        raise EngineError("Выберите установленную локальную модель Ollama и обновите список.")
+    digest = item.get("digest")
+    if not isinstance(digest, str) or not digest:
+        raise EngineError("Не удалось подтвердить локальную модель.")
+    return digest, size
+
+
+class ResourceManager:
+    def __init__(self, engines):
+        self.engines = engines
+        self.storage = engines.storage
+        self.monitor = Monitor(self.storage.root)
+        self.lock = asyncio.Lock()
+        self.state = "idle"
+        self.resident = None
+        self.owner = None
+        self.waiting = 0
+        self.active_id = None
+
+    def blocked(self):
+        self.state = "blocked"
+        record(self.storage, "resources", "blocked", "error")
+
+    def controlled(self):
+        child = self.engines.children.get("ollama")
+        return child if child and child.alive() and owns_listener(child, 11434) else None
+
+    async def require_owner(self):
+        if self.owner is None or await asyncio.to_thread(self.controlled) is not self.owner:
+            raise EngineError("Для теста закройте внешнюю Ollama через значок в трее и запустите её из Velvet.")
+
+    async def status(self):
+        data = await asyncio.to_thread(self.monitor.snapshot)
+        resident = self.resident
+        loaded = None
+        if resident and self.state == "idle":
+            try:
+                await self.require_owner()
+                rows = await asyncio.to_thread(ollama_entries, "/api/ps")
+                loaded = any(row.get("digest") == resident[1] for row in rows)
+            except (EngineError, OSError):
+                pass
+        return {**data, "state": self.state, "waiting": self.waiting, "active_id": self.active_id,
+                "resident": resident[0] if resident and loaded is not False else None, "loaded": loaded,
+                "vram_reserve": VRAM_RESERVE, "ram_reserve": RAM_RESERVE,
+                "owned": {kind: self.engines.owned(kind) for kind in ("ollama", "comfyui")}}
+
+    async def sample(self, metrics):
+        sample = await asyncio.to_thread(self.monitor.snapshot)
+        gpu = sample["gpu"]
+        if gpu["source"] == "nvml":
+            metrics["peak_vram"] = max(metrics.get("peak_vram", 0), gpu["total"] - gpu["free"])
+        metrics["peak_ram"] = max(metrics.get("peak_ram", 0), sample["ram_total"] - sample["ram_free"])
+        return sample
+
+    async def watch(self, metrics):
+        while True:
+            sample = await self.sample(metrics)
+            check_capacity(sample)
+            await asyncio.sleep(SAMPLE_INTERVAL)
+
+    async def stable(self, needed=0, metrics=None):
+        for i in range(3):
+            if i:
+                await asyncio.sleep(SAMPLE_INTERVAL)
+            check_capacity(await self.sample(metrics if metrics is not None else {}), needed)
+
+    async def release(self, api):
+        self.state = "releasing"
+        record(self.storage, "resources", "release")
+        try:
+            async with asyncio.timeout(RELEASE_TIMEOUT):
+                if self.resident and self.owner and self.owner.alive():
+                    name, digest, _ = self.resident
+                    await self.require_owner()
+                    if any(row["digest"] == digest for row in await ollama.loaded(api)):
+                        result = await ollama.call(api, "/api/generate", {
+                            "model": name, "keep_alive": 0, "stream": False,
+                        })
+                        if result.get("done") is not True:
+                            raise ValueError
+                    while any(row["digest"] == digest for row in await ollama.loaded(api)):
+                        await asyncio.sleep(SAMPLE_INTERVAL)
+                while True:
+                    try:
+                        await self.stable()
+                        break
+                    except MemoryLimit:
+                        await asyncio.sleep(SAMPLE_INTERVAL)
+        except Exception as error:
+            self.blocked()
+            raise EngineError("Освобождение памяти не подтверждено. Проверьте Ollama и нажмите «Проверить заново».") from error
+        self.resident = None
+        self.state = "idle"
+
+    async def recover(self):
+        if self.lock.locked() or self.waiting:
+            raise EngineError("Сначала завершите текущую задачу.")
+        async with self.lock:
+            with self.engines.operation("ollama", "release"):
+                async with ollama.client() as api:
+                    await self.release(api)
+                    record(self.storage, "resources", "recover")
+
+    async def generate(self, api, body, job, cancel):
+        name = body.model
+        metrics = job["metrics"]
+        job["phase"] = "checking"
+        await self.require_owner()
+        digest, size = await asyncio.to_thread(installed, name)
+        info = await ollama.call(api, "/api/show", {"model": name})
+        if info.get("remote_host") or info.get("remote_model"):
+            raise EngineError("Для теста доступны только локальные модели.")
+        caps = info.get("capabilities")
+        if isinstance(caps, list) and "completion" not in caps:
+            raise EngineError("Выберите текстовую модель с поддержкой диалога.")
+        if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
+            raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
+        requested = (name, digest, body.options.num_ctx)
+        if self.resident and self.resident != requested:
+            job["phase"] = "releasing"
+            await self.release(api)
+            self.state = "running"
+        rows = await ollama.loaded(api)
+        if rows and (not self.resident or any(row["digest"] != digest for row in rows)):
+            raise EngineError("В Ollama уже загружена сторонняя модель. Завершите её работу перед тестом.")
+        # Preliminary headroom for weights, context and scratch. Verify actual placement before sending text.
+        needed = 0 if rows else (size + MIB - 1) // MIB + 512 + body.options.num_ctx // 8
+        metrics["estimated_mib"] = needed
+        await self.stable(needed, metrics)
+        await self.require_owner()
+        job["phase"] = "loading"
+        self.resident = requested
+        record(self.storage, "resources", "load")
+        start = time.monotonic()
+        result = await ollama.call(api, "/api/generate", {
+            "model": name, "stream": False, "keep_alive": 120,
+            "options": {"num_ctx": body.options.num_ctx},
+        })
+        if result.get("done") is not True:
+            raise ValueError
+        metrics["load_ms"] = round((time.monotonic() - start) * 1000)
+        rows = await ollama.loaded(api)
+        row = next((r for r in rows if r["digest"] == digest), {})
+        total, gpu = number(row, "size"), number(row, "size_vram")
+        if not total or not gpu or gpu < total:
+            raise MemoryLimit("Полная загрузка в GPU не подтверждена. Уменьшите контекст или выберите меньшую модель.")
+        metrics.update(model_mib=total // MIB, gpu_mib=gpu // MIB)
+        check_capacity(await self.sample(metrics))
+        await self.require_owner()
+        if cancel.is_set():
+            return
+        job["phase"] = "generating"
+        keep = self.engines.preferences.keep_alive
+        await ollama.chat(api, body.payload(keep), job, job["started"])
+        await self.sample(metrics)
+        if not keep:
+            job["phase"] = "releasing"
+            await self.release(api)
+
+    async def execute(self, job, body, cancel):
+        """FIFO lock. Cancellation closes only this stream and waits for verified cleanup."""
+        self.waiting += 1
+        try:
+            await self.lock.acquire()
+        finally:
+            self.waiting -= 1
+        try:
+            if cancel.is_set():
+                return
+            if self.state == "blocked":
+                raise EngineError("Проверьте освобождение памяти перед следующим тестом.")
+            with self.engines.operation("ollama", "text"):
+                job.update(status="running", phase="starting", started=time.monotonic())
+                job["metrics"]["queue_ms"] = round((job["started"] - job["created"]) * 1000)
+                self.active_id, self.state = job["id"], "running"
+                await asyncio.to_thread(self.engines.start, "ollama", automatic=True)
+                child = await asyncio.to_thread(self.controlled)
+                if self.owner is not child:
+                    self.owner, self.resident = child, None
+                if cancel.is_set():
+                    return
+                async with ollama.client() as api:
+                    task = asyncio.create_task(self.generate(api, body, job, cancel))
+                    watch = asyncio.create_task(self.watch(job["metrics"]))
+                    stop = asyncio.create_task(cancel.wait())
+                    tasks = (task, watch, stop)
+                    completed = False
+                    try:
+                        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED, timeout=INFERENCE_TIMEOUT)
+                        if not done:
+                            raise TimeoutError
+                        if watch in done:
+                            watch.result()
+                        # A pending preload may finish after a disconnected request. Wait for
+                        # its acknowledgement before querying /api/ps and releasing the model.
+                        if stop in done and job["phase"] == "loading":
+                            await asyncio.wait_for(task, RELEASE_TIMEOUT)
+                        if task in done:
+                            task.result()
+                            completed = not cancel.is_set()
+                    finally:
+                        for item in tasks:
+                            item.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        if not completed and self.resident and self.state != "blocked":
+                            job["phase"] = "releasing"
+                            await self.release(api)
+        except (TimeoutError, httpx.TimeoutException) as error:
+            self.blocked()
+            raise EngineError("Истекло время ожидания. Проверьте состояние движка и памяти.") from error
+        finally:
+            self.active_id = None
+            if self.state != "blocked":
+                self.state = "idle"
+            self.lock.release()
+
+    async def close(self):
+        if self.resident and not self.engines.preferences.stop_on_exit:
+            with suppress(Exception):
+                await self.recover()
+        await asyncio.to_thread(self.monitor.close)

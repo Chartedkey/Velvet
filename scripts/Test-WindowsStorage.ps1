@@ -86,6 +86,11 @@ engine.dispose()
             New-Item -ItemType Directory -Force "$Root/Models/Text_Encoders/fixture" | Out-Null
             Set-Content "$Root/Models/Text_Encoders/fixture/one.safetensors" 'fixture'
         }
+        $Lab = Invoke-RestMethod "$Url/api/v1/lab" -WebSession $VelvetSession
+        if (!$Lab.enabled -or $Lab.state -ne 'idle' -or $Lab.preferences.keep_alive -ne 120 -or
+            $Lab.ram_total -le 0 -or $Lab.gpu.source -notin @('nvml','smi','unavailable')) {
+            throw 'The packaged test lab did not expose a valid idle hardware snapshot.'
+        }
         $Scan = Invoke-RestMethod "$Url/api/v1/engines/comfyui/scan" -Method Post -WebSession $VelvetSession
         $Group = $Scan.catalog.groups | Where-Object { $_.directory -eq 'Text_Encoders' }
         if (!$EngineSetup.preferences.auto_start -or $Group.checked -or $Group.files[0].name -ne 'fixture/one.safetensors') {

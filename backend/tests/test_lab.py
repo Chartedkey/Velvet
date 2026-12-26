@@ -1,0 +1,285 @@
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from velvet import engines
+from velvet.ai_lab import resource, telemetry
+from velvet.app import create_app
+from velvet.engine_runtime import EngineManager, Preferences
+from velvet.storage import Storage
+
+MODEL = "hf.co/example/test-GGUF:Q4_K_M"
+PROMPT = "Тестовое сообщение №72"
+PAYLOAD = {"model": MODEL, "system": "Сохрани формат.", "messages": [{"role": "user", "content": PROMPT}]}
+LAB = "/api/v1/lab"
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    s = SimpleNamespace(loaded=False, streams=0, requests=[], ready=Event(), resume=Event(),
+                        error=None, cloud=False, external=False, stuck=False, generating=0,
+                        gpu={"source": "nvml", "total": 12288, "free": 11000}, ram=26000)
+    s.resume.set()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, data, status=200):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+
+        def do_GET(self):
+            if self.path == "/api/version":
+                return self.send({"version": "0.1.0"})
+            item = {"name": MODEL, "size": 4096 * 2**20, "digest": "xyz", "size_vram": 4096 * 2**20}
+            if s.cloud:
+                item["remote_model"] = "hosted"
+            if s.error == "offload":
+                item["size_vram"] = 0
+            if self.path == "/api/tags":
+                return self.send({"models": [item]})
+            assert self.path == "/api/ps"
+            self.send({"models": [item] if s.loaded else []})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            s.requests.append((self.path, body))
+            if self.path == "/api/show":
+                return self.send({"capabilities": ["completion", "thinking"]})
+            if self.path == "/api/generate":
+                if s.error == "delayed" and body["keep_alive"]:
+                    s.ready.set()
+                    s.resume.wait(8)
+                s.loaded = bool(body["keep_alive"]) or s.stuck
+                return self.send({"done": True})
+            assert self.path == "/api/chat"
+            s.streams += 1
+            if s.error == "oom":
+                return self.send({"error": "out of memory " + PROMPT}, 500)
+            if s.error == "redirect":
+                self.send_response(302)
+                self.send_header("Location", "/blocked")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            s.generating += 1
+            try:
+                self.wfile.write(b'{"message":{"thinking":"hidden","content":"Hi "},"done":false}\n')
+                self.wfile.flush()
+                s.ready.set()
+                if s.error == "broken":
+                    return
+                s.resume.wait(8)
+                self.wfile.write(json.dumps({"message": {"content": "мир"}, "eval_duration": 500000000,
+                                             "eval_count": 5, "prompt_eval_count": 9, "done": True}).encode())
+            except OSError:
+                pass
+            finally:
+                s.generating -= 1
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        monkeypatch.setitem(engines.ENDPOINTS, "ollama", f"http://127.0.0.1:{server.server_port}/api/version")
+        monkeypatch.setattr(resource, "SAMPLE_INTERVAL", 0.01)
+        storage = Storage(tmp_path.resolve())
+        storage.folder("data").mkdir()
+        s.manager = EngineManager(storage)
+        s.manager.children["ollama"] = SimpleNamespace(alive=lambda: True, stop=lambda: None)
+        monkeypatch.setattr(resource, "owns_listener", lambda *_: not s.external)
+        app = create_app(tmp_path)
+        app.state.engine_setup = s.manager
+        try:
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                s.client = client
+                s.rm = app.state.jobs.resources
+                monkeypatch.setattr(s.rm.monitor, "snapshot", lambda: {
+                    "gpu": s.gpu, "ram_total": 65536, "ram_free": s.ram, "cpu": 22, "disk_free": 12345,
+                })
+                assert client.post(LAB + "/text", json=PAYLOAD).status_code == 401
+                assert client.post("/api/v1/session").is_success
+                yield s
+        finally:
+            s.resume.set()
+            server.shutdown()
+            thread.join()
+
+
+def submit(lab, payload=PAYLOAD):
+    response = lab.client.post(LAB + "/text", json=payload)
+    assert response.status_code == 200
+    return LAB + "/jobs/" + response.json()["id"]
+
+
+def finish(lab, url):
+    response = lab.client.get(url + "/events")
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[-1]["status"] not in ("running", "queued")
+    return events[-1]
+
+
+def test_real_protocol_and_isolation(lab, tmp_path):
+    payload = {**PAYLOAD, "think": False, "options": {"seed": 0, "temperature": 0.5},
+               "messages": [*PAYLOAD["messages"], {"role": "assistant", "content": "ответ"}, *PAYLOAD["messages"]]}
+    url = submit(lab, payload)
+    result = finish(lab, url)
+    assert result["text"] == "Hi мир" and result["status"] == "completed"
+    data = result["metrics"]
+    assert data["tokens_s"] == 10 and data["tokens"] == 5 and data["prompt_tokens"] == 9
+    assert data["peak_vram"] == 1288 and data["peak_ram"] == 39536
+    assert data["total_ms"] >= data["ttft_ms"] >= 0
+    body = lab.requests[-1][1]
+    assert body["keep_alive"] == 120 and body["stream"] is True and body["think"] is False
+    assert body["options"]["seed"] == 0 and body["options"]["num_ctx"] == 4096
+    assert body["messages"] == [{"role": "system", "content": payload["system"]}, *payload["messages"]]
+    assert lab.client.get(LAB).json()["loaded"]
+    assert lab.client.get("/api/v1/state").json()["messages"] == []
+    assert lab.client.delete(url).is_success and lab.client.get(url).status_code == 404
+    assert lab.client.post(LAB + "/recover").is_success and not lab.loaded
+    for p in tmp_path.rglob("*"):
+        if p.is_file():
+            assert PROMPT.encode() not in p.read_bytes() and "Hi мир".encode() not in p.read_bytes()
+
+
+def test_expiration_and_validation(lab):
+    assert lab.client.post("/api/v1/engines/preferences", json={"keep_alive": 0, "monitor": False}).is_success
+    assert EngineManager(lab.manager.storage).preferences == Preferences(keep_alive=0, monitor=False)
+    assert lab.client.post("/api/v1/engines/preferences", json={"keep_alive": -2}).status_code == 422
+    for patch in ({"url": "https://example.org"}, {"model": "../../file"}, {"options": {"num_ctx": 200000}},
+                  {"messages": [{"role": "system", "content": "bad"}]}, {"options": {"num_gpu": 0}}):
+        assert lab.client.post(LAB + "/text", json={**PAYLOAD, **patch}).status_code == 422
+    assert not lab.requests
+    assert finish(lab, submit(lab))["status"] == "completed"
+    assert lab.requests[-1][1]["keep_alive"] == 0 and not lab.loaded
+
+
+@pytest.mark.parametrize("reason", ["low", "ram", "smi", "cloud", "external", "offload", "foreign", "absent"])
+def test_fail_closed(lab, reason):
+    body = PAYLOAD
+    if reason == "low":
+        lab.gpu["free"] = 5200
+    if reason == "ram":
+        lab.ram = 6500
+    if reason == "smi":
+        lab.gpu["source"] = "smi"
+    if reason == "absent":
+        body = {**PAYLOAD, "model": "not-installed"}
+    lab.external = reason == "external"
+    lab.cloud = reason == "cloud"
+    lab.loaded = reason == "foreign"
+    lab.error = reason
+    assert finish(lab, submit(lab, body))["status"] == "failed"
+    assert lab.streams == 0
+    assert lab.loaded == (reason == "foreign")
+    assert not any(path == "/api/generate" for path, _ in lab.requests) or reason == "offload"
+
+
+@pytest.mark.parametrize("reason", ["broken", "redirect", "oom"])
+def test_failed_inference_releases_memory(lab, reason):
+    lab.error = reason
+    result = finish(lab, submit(lab))
+    assert result["status"] == "failed" and PROMPT not in result["error"]
+    assert not lab.loaded and lab.rm.state == "idle"
+    if reason == "oom":
+        assert "памяти" in result["error"]
+
+
+def test_serialization_and_targeted_cancel(lab):
+    lab.resume.clear()
+    url = submit(lab)
+    assert lab.ready.wait(5)
+    for _ in range(50):
+        if lab.client.get(url).json()["text"] == "Hi ":
+            break
+        time.sleep(0.02)
+    assert lab.client.get(url).json()["text"] == "Hi "
+    assert lab.client.post(LAB + "/recover").status_code == 409
+    assert lab.client.post("/api/v1/engines/ollama/stop").status_code == 409
+    second, third = submit(lab), submit(lab)
+    assert lab.client.get(second).json()["status"] == "queued" and lab.streams == 1
+    assert lab.client.post(LAB + "/jobs/missing/cancel").status_code == 404
+    lab.client.post(second + "/cancel")
+    assert lab.client.get(second).json()["status"] == "cancelled"
+    lab.resume.set()
+    assert finish(lab, url)["status"] == "completed"
+    assert finish(lab, second)["status"] == "cancelled"
+    assert finish(lab, third)["status"] == "completed" and lab.streams == 2
+
+
+def test_cancel_active_and_block_on_unverified_release(lab, monkeypatch):
+    lab.resume.clear()
+    url = submit(lab)
+    assert lab.ready.wait(5)
+    assert lab.client.post(url + "/cancel").json()["requested"]
+    assert finish(lab, url)["status"] == "cancelled" and not lab.loaded
+    lab.resume.set()
+    lab.stuck = True
+    monkeypatch.setattr(resource, "RELEASE_TIMEOUT", 0.3)
+    assert finish(lab, submit(lab))["status"] == "completed"
+    assert lab.client.post(LAB + "/recover").status_code == 409
+    assert lab.rm.state == "blocked" and lab.client.post(LAB + "/text", json=PAYLOAD).status_code == 409
+    lab.stuck = False
+    assert lab.client.post(LAB + "/recover").is_success and lab.rm.state == "idle"
+
+
+def test_no_lab_in_web_demo(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.post("/api/v1/session")
+        assert client.get(LAB).json() == {"enabled": False}
+        assert client.post(LAB + "/text", json=PAYLOAD).status_code == 409
+
+
+def test_cancel_preload_waits_before_unloading(lab):
+    lab.error = "delayed"
+    lab.resume.clear()
+    url = submit(lab)
+    assert lab.ready.wait(5)
+    assert lab.client.post(url + "/cancel").json()["requested"]
+    time.sleep(0.1)
+    assert lab.client.get(url).json()["status"] == "running"
+    lab.resume.set()
+    assert finish(lab, url)["status"] == "cancelled"
+    assert lab.streams == 0 and not lab.loaded
+    assert lab.requests[-1][1]["keep_alive"] == 0
+
+
+def test_monitor_without_driver(tmp_path, monkeypatch):
+    def missing():
+        raise OSError
+    monkeypatch.setattr(telemetry.nv, "nvmlInit", missing)
+    monkeypatch.setattr(telemetry, "gpu_status", lambda: {"available": True, "free": 4000})
+    m = telemetry.Monitor(tmp_path)
+    sample = m.snapshot()
+    assert sample["gpu"]["source"] == "smi" and sample["ram_total"] > 0
+    with pytest.raises(engines.EngineError):
+        resource.check_capacity(sample)
+    m.close()
+
+
+def test_nvml_session(tmp_path, monkeypatch):
+    calls = []
+    nv = telemetry.nv
+    monkeypatch.setattr(nv, "nvmlInit", lambda: calls.append("init"))
+    monkeypatch.setattr(nv, "nvmlShutdown", lambda: calls.append("close"))
+    monkeypatch.setattr(nv, "nvmlDeviceGetHandleByIndex", lambda i: i)
+    monkeypatch.setattr(nv, "nvmlDeviceGetMemoryInfo", lambda _: SimpleNamespace(total=12 * 2**30, free=9 * 2**30))
+    monkeypatch.setattr(nv, "nvmlDeviceGetUtilizationRates", lambda _: SimpleNamespace(gpu=18))
+    monkeypatch.setattr(nv, "nvmlSystemGetCudaDriverVersion", lambda: 12080)
+    monkeypatch.setattr(nv, "nvmlDeviceGetName", lambda _: "fixture")
+    monkeypatch.setattr(nv, "nvmlDeviceGetUUID", lambda _: "test")
+    monkeypatch.setattr(nv, "nvmlSystemGetDriverVersion", lambda: "test")
+    monkeypatch.setattr(nv, "nvmlDeviceGetTemperature", lambda *_: 44)
+    m = telemetry.Monitor(tmp_path)
+    assert m.snapshot()["gpu"]["free"] == 9216
+    assert m.snapshot()["gpu"]["cuda_driver"] == "12.8"
+    m.close()
+    assert calls == ["init", "close"]

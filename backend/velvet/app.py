@@ -17,7 +17,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from .ai_lab.config import user_root
+from .ai_lab import image_graphs
+from .ai_lab.comfy import ImageTest, picture_path
+from .ai_lab.config import user_root, write_json
 from .ai_lab.ollama import TextRequest
 from .ai_lab.presets import Presets
 from .ai_lab.registry import Identifier, ModelRegistry
@@ -597,9 +599,58 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @app.post(prefix + "/lab/text")
     async def lab_text(body: TextRequest):
         try:
-            return {"id": app.state.jobs.test_text(body)}
+            return {"id": app.state.jobs.submit_test(body)}
         except EngineError as error:
             fail("test", str(error), 409)
+
+    def image_manager():
+        manager = app.state.engine_setup
+        if manager is None:
+            fail("desktop_required", "Установите Velvet для Windows.", 409)
+        return manager
+
+    @app.get(prefix + "/lab/images")
+    def image_settings():
+        manager = image_manager()
+        try:
+            return image_graphs.describe(manager.storage)
+        except (EngineError, OSError, ValueError, KeyError, TypeError):
+            fail("image_library", "Проверьте Data/image-models.json и комплектные графы Velvet.", 409)
+
+    @app.put(prefix + "/lab/images")
+    def save_image_settings(body: image_graphs.ImageLibrary):
+        manager = image_manager()
+        try:
+            with manager.operation("comfyui", "preferences"):
+                image_graphs.validate_library(body)
+                write_json(image_graphs.settings_path(manager.storage), body.model_dump(exclude_none=True))
+            return {"saved": True}
+        except EngineError as error:
+            fail("image_library", str(error), 409)
+        except (OSError, ValueError, KeyError, TypeError):
+            fail("image_library", "Не удалось записать профили. Проверьте компоненты и параметры.", 409)
+
+    @app.post(prefix + "/lab/images")
+    async def lab_image(body: ImageTest):
+        image_manager()
+        try:
+            image_graphs.build(body.binding, body.params)
+            return {"id": app.state.jobs.submit_test(body)}
+        except EngineError as error:
+            fail("image", str(error), 409)
+        except (OSError, ValueError, KeyError, TypeError):
+            fail("image", "Не удалось проверить целостность графа.", 409)
+
+    @app.get(prefix + "/lab/images/{key}")
+    def lab_picture(key: str):
+        manager = image_manager()
+        try:
+            path = picture_path(manager.storage, key)
+            if path.stat().st_size <= 16 * 1024 * 1024:
+                return Response(path.read_bytes(), media_type="image/png")
+        except (EngineError, OSError):
+            pass
+        fail("image_missing", "Файл теста недоступен.", 404)
 
     @app.get(prefix + "/lab/jobs/{key}")
     async def lab_job(key: str):

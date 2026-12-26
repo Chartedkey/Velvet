@@ -9,6 +9,8 @@ import pynvml as nv
 from ..providers import gpu_status
 
 MIB = 1024 ** 2
+VRAM_RESERVE = 1024
+RAM_RESERVE = 8192
 
 
 def optional(call, *args):

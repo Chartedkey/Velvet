@@ -154,6 +154,8 @@ def test_fixed_launch_arguments(manager, monkeypatch):
     assert env["OLLAMA_MODELS"] == str(manager.storage.folder("models") / "LLM")
     assert "VELVET_SECRET" not in env
     argv, cwd, env = runtime.launch_spec(manager, "comfyui")
+    assert {"--gpu-only", "--cache-none", "--disable-metadata"} <= set(argv)
+    assert "--gpu-only" not in runtime.launch_spec(manager, "comfyui", allow_ram=True)[0]
     assert cwd == comfy and argv[0] == str(comfy / "python_embeded/python.exe")
     assert argv[3:7] == ["--listen", "127.0.0.1", "--port", "8188"]
     assert {"--disable-auto-launch", "--disable-all-custom-nodes", "--disable-api-nodes"} <= set(argv)

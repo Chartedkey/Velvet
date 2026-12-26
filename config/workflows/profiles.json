@@ -1,0 +1,197 @@
+{
+  "profiles": {
+    "illustrious": {
+      "label": "Illustrious / SDXL",
+      "family": "sdxl",
+      "architecture": "checkpoint",
+      "prompt_style": "tags",
+      "spec": {
+        "path": "illustrious.api.json",
+        "sha256": "04f04732bd20bd3584da47804c9fc0c1adb1a19c7311b37907a66f18adedcbe0"
+      },
+      "components": {
+        "checkpoint": "1.ckpt_name"
+      },
+      "allowed_params": {
+        "positive": "4.text",
+        "width": "6.width",
+        "height": "6.height",
+        "steps": "7.steps",
+        "seed": "7.seed",
+        "sampler": "7.sampler_name",
+        "scheduler": "7.scheduler",
+        "cfg": "7.cfg",
+        "negative": "5.text",
+        "clip_skip": "2.stop_at_clip_layer"
+      },
+      "output": "9"
+    },
+    "anima": {
+      "label": "Anima 2B",
+      "family": "anima",
+      "architecture": "split-components",
+      "prompt_style": "tags",
+      "spec": {
+        "path": "anima.api.json",
+        "sha256": "eee5b1bac1962f53550486673eabc185899b5c8178334da70e1348ddf63ba2af"
+      },
+      "components": {
+        "diffusion_model": "1.unet_name",
+        "text_encoder": "2.clip_name",
+        "vae": "3.vae_name"
+      },
+      "allowed_params": {
+        "positive": "4.text",
+        "width": "6.width",
+        "height": "6.height",
+        "steps": "7.steps",
+        "seed": "7.seed",
+        "sampler": "7.sampler_name",
+        "scheduler": "7.scheduler",
+        "cfg": "7.cfg",
+        "negative": "5.text"
+      },
+      "output": "9"
+    },
+    "moss": {
+      "label": "MOSS-Image",
+      "family": "moss_image",
+      "architecture": "split-components",
+      "prompt_style": "natural",
+      "spec": {
+        "path": "moss.api.json",
+        "sha256": "5b7a8d58e35a15588b30df44cc5ec743e4f73c32c54089c055b5ae67454e45b4"
+      },
+      "components": {
+        "diffusion_model": "1.unet_name",
+        "text_encoder": "2.clip_name",
+        "vae": "3.vae_name"
+      },
+      "allowed_params": {
+        "positive": "4.text",
+        "width": "6.width",
+        "height": "6.height",
+        "steps": "7.steps",
+        "seed": "7.seed",
+        "sampler": "7.sampler_name",
+        "scheduler": "7.scheduler",
+        "cfg": "7.cfg",
+        "negative": "5.text"
+      },
+      "output": "9"
+    },
+    "krea2": {
+      "label": "Krea 2",
+      "family": "krea2",
+      "architecture": "split-components",
+      "prompt_style": "natural",
+      "spec": {
+        "path": "krea2.api.json",
+        "sha256": "a80104447675fc657504098faea0dc4f58e2c24ed684922e50a21d78cc456138"
+      },
+      "components": {
+        "diffusion_model": "1.unet_name",
+        "text_encoder": "2.clip_name",
+        "vae": "3.vae_name"
+      },
+      "allowed_params": {
+        "positive": "4.text",
+        "width": "6.width",
+        "height": "6.height",
+        "steps": "7.steps",
+        "seed": "7.seed",
+        "sampler": "7.sampler_name",
+        "scheduler": "7.scheduler",
+        "cfg": "7.cfg",
+        "negative": "5.text"
+      },
+      "output": "9"
+    },
+    "krea2_turbo": {
+      "label": "Krea 2 Turbo",
+      "family": "krea2",
+      "architecture": "distilled",
+      "prompt_style": "natural",
+      "spec": {
+        "path": "krea2_turbo.api.json",
+        "sha256": "c6a74ce190c978dbfacb645e0bd531c62124203a9c4707f41bb545c9c57d7bff"
+      },
+      "components": {
+        "diffusion_model": "1.unet_name",
+        "text_encoder": "2.clip_name",
+        "vae": "3.vae_name"
+      },
+      "allowed_params": {
+        "positive": "4.text",
+        "width": "6.width",
+        "height": "6.height",
+        "steps": "7.steps",
+        "seed": "7.seed",
+        "sampler": "7.sampler_name",
+        "scheduler": "7.scheduler"
+      },
+      "output": "9"
+    }
+  },
+  "param_constraints": {
+    "positive": {
+      "type": "text",
+      "min": 1,
+      "max": 4096
+    },
+    "negative": {
+      "type": "text",
+      "min": 0,
+      "max": 4096
+    },
+    "width": {
+      "type": "int",
+      "min": 256,
+      "max": 1536,
+      "step": 16
+    },
+    "height": {
+      "type": "int",
+      "min": 256,
+      "max": 1536,
+      "step": 16
+    },
+    "steps": {
+      "type": "int",
+      "min": 1,
+      "max": 80
+    },
+    "seed": {
+      "type": "int",
+      "min": 0,
+      "max": 9007199254740991
+    },
+    "sampler": {
+      "type": "choice",
+      "choices": [
+        "er_sde",
+        "euler_ancestral",
+        "euler",
+        "dpmpp_2m"
+      ]
+    },
+    "scheduler": {
+      "type": "choice",
+      "choices": [
+        "simple",
+        "normal",
+        "karras"
+      ]
+    },
+    "cfg": {
+      "type": "float",
+      "min": 0,
+      "max": 20
+    },
+    "clip_skip": {
+      "type": "int",
+      "min": -24,
+      "max": -1
+    }
+  }
+}

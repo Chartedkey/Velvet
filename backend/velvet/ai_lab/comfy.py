@@ -1,0 +1,328 @@
+"""One local, owned ComfyUI job at a time. Never operate on a shared queue."""
+import asyncio
+import io
+import json
+import re
+import time
+from contextlib import suppress
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+from PIL import Image
+from pydantic import StrictBool
+from websockets.asyncio.client import connect
+
+from ..engine_archive import check_space
+from ..engine_catalog import MAX_RESPONSE, comfy_catalog
+from ..engine_runtime import owns_listener
+from ..engines import ENDPOINTS, EngineError, managed_dir
+from .config import StrictModel
+from .image_graphs import Binding, address, build, check_nodes, library, verify_components
+from .ollama import MemoryLimit
+from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE
+
+POLL = 0.35
+RELEASE = 30
+DEADLINE = 900
+IMAGE_LIMIT = 16 * MIB
+
+
+class ImageTest(StrictModel):
+    binding: Binding
+    params: dict[str, object]
+    allow_ram: StrictBool = False
+
+
+def picture_path(storage, key):
+    if not re.fullmatch("[0-9a-f]{32}", key):
+        raise EngineError("Неизвестный результат.")
+    path = storage.root / "Tests" / "Images" / (key + ".png")
+    if path.resolve() != path or path.is_symlink():
+        raise EngineError("Папка тестов или файл перенаправлены.")
+    return path
+
+
+def prepare_disk(storage, key):
+    path = picture_path(storage, key)
+    managed_dir(path.parent.parent, storage.root)
+    managed_dir(path.parent, storage.root)
+    check_space(path.parent, IMAGE_LIMIT)
+
+
+def store_png(storage, key, data, size):
+    with Image.open(io.BytesIO(data), formats=["PNG"]) as source:
+        if source.size != size or source.n_frames != 1:
+            raise EngineError("ComfyUI вернул изображение неожиданного размера.")
+        clean = source.convert("RGB")
+        clean.info.clear()
+        buf = io.BytesIO()
+        clean.save(buf, format="PNG")
+    with picture_path(storage, key).open("xb") as file:
+        file.write(buf.getvalue())
+
+
+def endpoint():
+    url = urlsplit(ENDPOINTS["comfyui"])
+    if url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port:
+        raise EngineError("Требуется локальный ComfyUI.")
+    return f"http://127.0.0.1:{url.port}"
+
+
+async def request(api, route, payload=None, *, params=None):
+    image = route == "/view"
+    async with api.stream("POST" if payload is not None else "GET", route, params=params, json=payload) as res:
+        if route == "/prompt" and res.status_code == 400:
+            raise EngineError("ComfyUI отклонил граф. Проверьте тип модели, компоненты и параметры.")
+        res.raise_for_status()
+        data = bytearray()
+        async for part in res.aiter_bytes():
+            data.extend(part)
+            if len(data) > (IMAGE_LIMIT if image else MAX_RESPONSE):
+                raise ValueError
+        if image:
+            return bytes(data)
+        if route == "/free":
+            return {}
+        obj = json.loads(data)
+        if not isinstance(obj, dict):
+            raise ValueError
+        return obj
+
+
+async def progress(job, prompt_id, client_id):
+    # The websocket only supplies progress. History and queue determine completion.
+    with suppress(Exception):
+        async with connect(endpoint().replace("http:", "ws:") + "/ws?clientId=" + client_id,
+                           proxy=None, open_timeout=3, close_timeout=1, max_size=MAX_RESPONSE) as ws:
+            async for raw in ws:
+                if isinstance(raw, bytes):
+                    continue
+                event = json.loads(raw)
+                data = event.get("data", {})
+                if event.get("type") == "progress" and data.get("prompt_id") == prompt_id:
+                    value, total = data.get("value"), data.get("max")
+                    if type(value) is int and type(total) is int and 0 <= value <= total <= 10000 and total:
+                        job["steps"] = [value, total]
+
+
+def queue_rows(queue):
+    running, pending = queue["queue_running"], queue["queue_pending"]
+    if not isinstance(running, list) or not isinstance(pending, list):
+        raise ValueError
+    return running + pending
+
+
+async def vacant(api):
+    if queue_rows(await request(api, "/queue")):
+        raise EngineError("Очередь ComfyUI занята. Завершите сторонние задания.")
+
+
+def budget(sizes, width, height, allow_ram):
+    weights = (sum(sizes.values()) + MIB - 1) // MIB
+    scratch = 512 + (width * height + 2047) // 2048
+    return (min(weights, 5120) if allow_ram else weights) + scratch, weights + 2048
+
+
+class ImageRun:
+    def __init__(self, resources, job, body, cancel):
+        self.rm, self.job, self.body, self.cancel = resources, job, body, cancel
+        self.manager = resources.engines
+        self.prompt_id, self.client_id = str(uuid4()), str(uuid4())
+        self.owner = None
+        self.terminal = False
+        self.cancel_sent = False
+        self.baseline = 0
+
+    async def verify_owner(self):
+        child = self.manager.children.get("comfyui")
+        if (not child or child is not self.owner or not child.alive()
+                or not await asyncio.to_thread(owns_listener, child, 8188)):
+            raise EngineError("Закройте внешний ComfyUI. Для теста запустите ComfyUI из Velvet.")
+
+    async def start(self, api):
+        self.job["phase"] = "comfy_start"
+        manager = self.manager
+        if manager.owned("comfyui") and manager.comfy_ram != self.body.allow_ram:
+            self.owner = manager.children["comfyui"]
+            await self.verify_owner()
+            await vacant(api)
+            if not manager.preferences.auto_start:
+                raise EngineError("Для смены режима памяти включите автозапуск ComfyUI.")
+            await asyncio.to_thread(manager.stop, "comfyui")
+        version = await asyncio.to_thread(manager.start, "comfyui", automatic=True, allow_ram=self.body.allow_ram)
+        self.owner = manager.children.get("comfyui")
+        await self.verify_owner()
+        numbers = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+        if not numbers or tuple(map(int, numbers.groups())) < (0, 47, 0):
+            raise EngineError("Для адресной отмены тестов нужен ComfyUI 0.47.0 или новее.")
+        await vacant(api)
+
+    def is_ours(self, row):
+        return row[1] == self.prompt_id and row[3].get("client_id") == self.client_id
+
+    async def state(self, api):
+        history = (await request(api, "/history/" + self.prompt_id)).get(self.prompt_id)
+        queue = await request(api, "/queue")
+        rows = queue_rows(queue)
+        if any(not self.is_ours(row) for row in rows):
+            raise EngineError("В очереди ComfyUI появилось постороннее задание.")
+        if history is not None:
+            if not self.is_ours(history["prompt"]):
+                raise ValueError
+            if not rows and history["status"]["status_str"] in ("success", "error"):
+                self.terminal = True
+                return history
+        return None
+
+    async def stop(self, api):
+        if self.terminal:
+            return
+        await self.verify_owner()
+        if not self.cancel_sent:
+            queue = await request(api, "/queue")
+            rows = queue_rows(queue)
+            if rows and all(self.is_ours(r) for r in rows):
+                pending = not queue["queue_running"] and bool(queue["queue_pending"])
+                result = await request(api, "/api/jobs/" + self.prompt_id + "/cancel", {})
+                self.cancel_sent = True
+                if pending and result.get("cancelled") is True:
+                    # Only accept a dequeued item with no execution trace, even after a second poll.
+                    for _ in range(2):
+                        await asyncio.sleep(POLL)
+                        if (queue_rows(await request(api, "/queue"))
+                                or self.prompt_id in await request(api, "/history/" + self.prompt_id)):
+                            break
+                    else:
+                        self.terminal = True
+                        return
+        while not await self.state(api):
+            await asyncio.sleep(POLL)
+
+    async def cleanup(self, api):
+        self.body = None  # Recovery only needs job identifiers and the process handle.
+        self.rm.state = self.job["phase"] = "releasing"
+        try:
+            async with asyncio.timeout(RELEASE):
+                await self.stop(api)
+                await self.verify_owner()
+                await vacant(api)
+                await request(api, "/free", {"unload_models": True, "free_memory": True})
+                await asyncio.sleep(POLL)
+                while True:
+                    try:
+                        await self.rm.stable(max(0, self.baseline - VRAM_RESERVE - 768))
+                        break
+                    except MemoryLimit:
+                        await asyncio.sleep(POLL)
+                await self.verify_owner()
+                await vacant(api)
+        except Exception as error:
+            self.rm.blocked()
+            raise EngineError("Выгрузка ComfyUI не подтверждена. Проверьте очередь и повторите проверку в «Обзоре».") from error
+        self.rm.pending_image = None
+
+    async def recover(self):
+        if self.owner is not None and not self.owner.alive():
+            self.rm.pending_image = None
+            return
+        async with client() as api:
+            await self.cleanup(api)
+
+    async def wait_image(self, api, output):
+        while True:
+            if self.cancel.is_set():
+                return None
+            history = await self.state(api)
+            if history:
+                break
+            await asyncio.sleep(POLL)
+        if history["status"]["status_str"] != "success" or history["status"]["completed"] is not True:
+            if "out of memory" in str(history["status"]).lower():
+                raise MemoryLimit("Не хватает памяти. Уменьшите разрешение или выберите другую модель.")
+            raise EngineError("ComfyUI не завершил генерацию. Проверьте архитектуру, энкодер, VAE и квантование.")
+        image = history["outputs"][output]["images"][0]
+        if (image.get("type") != "temp" or image.get("subfolder") != ""
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}\.png", image["filename"])):
+            raise EngineError("Непредвиденный результат ComfyUI.")
+        self.job["phase"] = "saving"
+        await self.verify_owner()
+        return await request(api, "/view", params={"filename": image["filename"], "type": "temp"})
+
+    async def submit(self, api, graph, output):
+        await self.verify_owner()
+        await vacant(api)
+        if self.cancel.is_set():
+            return None
+        self.job["phase"] = "rendering"
+        self.rm.pending_image = self
+        tracking = asyncio.create_task(progress(self.job, self.prompt_id, self.client_id))
+        try:
+            try:
+                reply = await request(api, "/prompt", {
+                    "prompt_id": self.prompt_id, "client_id": self.client_id, "prompt": graph,
+                })
+            except EngineError:
+                self.rm.pending_image = None
+                raise
+            if reply.get("prompt_id") != self.prompt_id:
+                raise ValueError
+            task = asyncio.create_task(self.wait_image(api, output))
+            watch = asyncio.create_task(self.rm.watch(self.job["metrics"]))
+            try:
+                done, _ = await asyncio.wait((task, watch), timeout=DEADLINE, return_when=asyncio.FIRST_COMPLETED)
+                if watch in done:
+                    watch.result()
+                if not done:
+                    raise TimeoutError
+                return task.result()
+            finally:
+                task.cancel()
+                watch.cancel()
+                await asyncio.gather(task, watch, return_exceptions=True)
+        finally:
+            tracking.cancel()
+            await asyncio.gather(tracking, return_exceptions=True)
+            if self.rm.pending_image is self:
+                await self.cleanup(api)
+
+    async def run(self):
+        job, body = self.job, self.body
+        job["phase"] = "checking"
+        graph = build(body.binding, body.params)
+        profile = library().profiles[body.binding.profile]
+        dimensions = (address(graph, profile.allowed_params[key]) for key in ("width", "height"))
+        size = tuple(node["inputs"][field] for node, field in dimensions)
+        await asyncio.to_thread(prepare_disk, self.manager.storage, job["id"])
+        async with client() as api:
+            await self.start(api)
+            if self.cancel.is_set():
+                return
+            job["phase"] = "checking"
+            catalog = await asyncio.to_thread(comfy_catalog, self.manager.storage, True)
+            sizes = verify_components(body.binding, catalog)
+            nodes = {}
+            for kind in sorted({node["class_type"] for node in graph.values()}):
+                nodes.update(await request(api, "/object_info/" + kind))
+            check_nodes(graph, nodes)
+            needed, ram = budget(sizes, *size, body.allow_ram)
+            job["metrics"]["estimated_mib"] = needed
+            sample = await self.rm.sample(job["metrics"])
+            if sample["ram_free"] < ram + RAM_RESERVE:
+                raise MemoryLimit("Недостаточно RAM для загрузки комплекта с резервом 8 ГиБ.")
+            hint = "Уменьшите разрешение или выберите меньшую модель."
+            if not body.allow_ram:
+                hint += " Можно разрешить частичную загрузку в RAM."
+            await self.rm.stable(needed, job["metrics"], hint)
+            self.baseline = sample["gpu"]["free"]
+            start = time.monotonic()
+            data = await self.submit(api, graph, profile.output)
+            if data and not self.cancel.is_set():
+                await asyncio.to_thread(store_png, self.manager.storage, job["id"], data, size)
+                job["metrics"]["render_ms"] = round((time.monotonic() - start) * 1000)
+                job["image"] = job["id"] + ".png"
+
+
+def client():
+    return httpx.AsyncClient(base_url=endpoint(), trust_env=False, follow_redirects=False,
+                             timeout=httpx.Timeout(10, connect=3))

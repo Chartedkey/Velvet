@@ -3,6 +3,7 @@ import ctypes
 import os
 import re
 import subprocess
+import uuid
 from pathlib import Path
 
 from .engine_archive import EngineError
@@ -176,8 +177,13 @@ class EngineProcess:
         import win32con
         import win32job
         import win32process
+        import winerror
 
-        self.job = win32job.CreateJobObject(None, None)
+        # pywin32 requires a name. Never use an existing job, even on a collision.
+        self.job = win32job.CreateJobObject(None, "Velvet-" + uuid.uuid4().hex)
+        if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
+            self.job.Close()
+            raise EngineError("Не удалось создать отдельную группу процессов движка.")
         if stop_on_exit:
             info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
             info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE

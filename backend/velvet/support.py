@@ -19,7 +19,7 @@ from .providers import gpu_status
 from .storage import DATABASE, Storage, control_home
 from .version import app_version
 
-ENGINE_EVENTS = {"install", "attach", "discover", "probe", "open", "cancel"}
+ENGINE_EVENTS = {"install", "attach", "discover", "probe", "open", "cancel", "start", "stop", "restart", "models", "scan"}
 EVENTS = {
     "velvet": {"start", "ready", "stop", "recovery"},
     "backend": {"startup", "request", "shutdown", "validation"},

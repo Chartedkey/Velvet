@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+from http.client import HTTPException
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -112,7 +113,7 @@ def probe_api(kind: str) -> str:
         if not isinstance(version, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]{0,63}", version):
             raise ValueError
         return version
-    except (URLError, OSError, UnicodeError, ValueError, KeyError, TypeError, RecursionError) as error:
+    except (URLError, HTTPException, OSError, UnicodeError, ValueError, KeyError, TypeError, RecursionError) as error:
         raise EngineError("Локальный API недоступен или вернул неожиданный ответ. Запустите движок и проверьте порт.") from error
 
 
@@ -321,26 +322,29 @@ class EngineSetup:
 
     def run(self, kind: str, action: str):
         with self.operation(kind, action):
-            settings = self.settings()
-            if action == "probe":
-                return {"version": probe_api(kind)}
-            if action == "open":
-                row = self.status()["engines"][kind]
-                os.startfile(str(self.path_for(kind, Path(row["path"] or row["target"]))), "explore")
-                return {}
-            if action == "discover":
-                chosen = self.discover_ollama()[0] if kind == "ollama" else self.target(kind)
-                if chosen is None:
-                    raise EngineError("Установка не найдена. Укажите её папку вручную.")
-            else:
-                chosen = windows.choose(kind if action == "install" else "directory")
-                if chosen is None:
-                    return {"message": "Выбор отменён."}
-            if action == "install":
-                message = self.install(kind, chosen, settings)
-            else:
-                message = self.configure(kind, self.path_for(kind, chosen), settings)
-            return {"message": message}
+            return self.perform(kind, action)
+
+    def perform(self, kind, action):
+        settings = self.settings()
+        if action == "probe":
+            return {"version": probe_api(kind)}
+        if action == "open":
+            row = self.status()["engines"][kind]
+            os.startfile(str(self.path_for(kind, Path(row["path"] or row["target"]))), "explore")
+            return {}
+        if action == "discover":
+            chosen = self.discover_ollama()[0] if kind == "ollama" else self.target(kind)
+            if chosen is None:
+                raise EngineError("Установка не найдена. Укажите её папку вручную.")
+        else:
+            chosen = windows.choose(kind if action == "install" else "directory")
+            if chosen is None:
+                return {"message": "Выбор отменён."}
+        if action == "install":
+            message = self.install(kind, chosen, settings)
+        else:
+            message = self.configure(kind, self.path_for(kind, chosen), settings)
+        return {"message": message}
 
 
 def comfy_version(path: Path):

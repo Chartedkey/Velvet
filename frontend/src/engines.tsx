@@ -78,7 +78,7 @@ export function EngineSettings() {
           <div className="section-title"><h3>{names[kind]}</h3><span className="muted">{labels[engine.status]}</span></div>
           <dl className="diagnostics storage-paths">
             <dt>Каталог</dt><dd>{engine.path ?? engine.target}</dd>
-            <dt>Версия установки</dt><dd>{engine.version ?? 'Не определена'}</dd>
+            <dt>Версия установки</dt><dd>{engine.version ?? (engine.status === 'connected' ? 'Нет данных в метаданных установки' : '—')}</dd>
             <dt>Локальный API</dt><dd>{engine.endpoint}</dd>
           </dl>
           <p className="muted fine">{kind === 'ollama'

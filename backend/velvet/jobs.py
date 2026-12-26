@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from .db import get, put
 from .providers import PROFILES, MockProvider
+from .support import record
 
 
 def stamp():
@@ -19,7 +20,8 @@ ACTIVE = {"queued", "running"}
 
 
 class Jobs:
-    def __init__(self, engine):
+    def __init__(self, engine, storage=None):
+        self.storage = storage
         self.engine = engine
         self.slot = asyncio.Lock()
         self.tasks = set()
@@ -72,6 +74,7 @@ class Jobs:
                 else:
                     await asyncio.sleep(1.0)
                     if params["simulate_oom"]:
+                        record(self.storage, "resources", "mock_oom", "error")
                         self.update(job_id, status="failed", error={
                             "code": "out_of_memory", "message": "Демо: недостаточно VRAM. Уменьшите размер или выберите экономный профиль.",
                         })
@@ -81,6 +84,7 @@ class Jobs:
                         "parameters": {key: value for key, value in params.items() if key != "configuration"}, "provider": "mock",
                     })
         except Exception:
+            record(self.storage, "resources", "mock_job", "error")
             self.update(job_id, status="failed", error={"code": "job_failed", "message": "Демо-задача завершилась ошибкой. Повторите попытку."})
 
     def finish(self, job_id, collection, result):

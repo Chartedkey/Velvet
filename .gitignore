@@ -25,3 +25,6 @@ playwright-report/
 test-results/
 .ruff_cache/
 desktop/src-tauri/binaries/*.exe
+
+Velvet_Diagnostics_*.zip
+velvet-????????.log

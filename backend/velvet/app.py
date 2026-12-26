@@ -32,6 +32,7 @@ from .personas.store import PersonaStore
 from .providers import PROFILES, diagnostics
 from .schemas import Character, ImageRequest, Memory, Message, Settings
 from .storage import DIRECTORIES, Storage, StorageError
+from .support import manage_logs, record
 from .version import app_version
 
 DEFAULTS = {"id": "local", **Settings().model_dump()}
@@ -66,7 +67,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @asynccontextmanager
     async def lifespan(app):
         app.state.engine = open_database(folder)
-        app.state.jobs = Jobs(app.state.engine)
+        app.state.jobs = Jobs(app.state.engine, storage)
+        record(storage, "backend", "startup")
         with app.state.engine.begin() as connection:
             migrate_legacy(connection)
             for job in records(connection, "jobs"):
@@ -75,6 +77,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         yield
         await app.state.jobs.close()
         app.state.engine.dispose()
+        record(storage, "backend", "shutdown")
 
     app = FastAPI(title="Velvet Demo", version=app_version(), lifespan=lifespan)
     app.state.update_gate = UpdateGate()
@@ -117,6 +120,11 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         gate.mutations += mutation
         try:
             response = await call_next(request)
+            if response.status_code >= 400:
+                record(storage, "backend", "validation" if response.status_code == 422 else "request", "error")
+        except Exception:
+            record(storage, "backend", "request", "error")
+            raise
         finally:
             gate.mutations -= mutation
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -577,6 +585,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             fail("desktop_required", "Управление движками доступно в установленном Velvet для Windows.", 404)
         try:
             manager.request_cancel()
+            record(storage, "comfyui", "cancel")
             return {"message": "Отменяем импорт…"}
         except EngineError as error:
             fail("engine_setup", engine_issue(error), 409)
@@ -587,9 +596,28 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         if manager is None:
             fail("desktop_required", "Управление движками доступно в установленном Velvet для Windows.", 404)
         try:
-            return manager.run(kind, action)
+            result = manager.run(kind, action)
+            record(storage, kind, action, "cancelled" if result.get("message") == "Выбор отменён." else "ok")
+            return result
         except (EngineError, OSError, subprocess.SubprocessError) as error:
+            record(storage, kind, action, "timeout" if isinstance(error, subprocess.TimeoutExpired) else "error")
             fail("engine_setup", engine_issue(error), 409)
+
+    @app.post(prefix + "/desktop/logs/{action}")
+    def logs(action: Literal["collect", "open", "clear"], confirmed: bool = False):
+        if storage is None or os.name != "nt":
+            fail("desktop_required", "Журналы доступны в установленном Velvet.", 404)
+        if action == "clear" and not confirmed:
+            fail("confirm_required", "Подтвердите очистку журналов.", 409)
+        try:
+            return {"message": manage_logs(storage, action)}
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            fail("logs", "Проверьте доступ к папке журналов и свободное место.", 409)
+
+    @app.post(prefix + "/desktop/frontend/{kind}")
+    def frontend_error(kind: Literal["exception", "rejection"]):
+        record(storage, "frontend", kind, "error")
+        return {"recorded": storage is not None}
 
     @app.get(prefix + "/diagnostics")
     def diagnose():

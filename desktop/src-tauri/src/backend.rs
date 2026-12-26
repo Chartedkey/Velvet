@@ -14,6 +14,12 @@ pub struct Backend {
 }
 
 impl Backend {
+    pub fn updater_event(&self, event: &'static str) {
+        if let Some(child) = self.child.lock().unwrap().as_mut() {
+            let _ = child.write(format!("updater {event}\n").as_bytes());
+        }
+    }
+
     pub fn kill(&self) {
         if let Some(child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
@@ -40,9 +46,22 @@ fn localhost_url(line: &str) -> Option<Url> {
     .then_some(url)
 }
 
+#[derive(serde::Deserialize)]
+struct StorageFailure {
+    message: String,
+    missing: bool,
+}
+
 fn show_error(window: &WebviewWindow, reason: &str) {
+    startup_error(window, reason, false);
+}
+
+fn startup_error(window: &WebviewWindow, reason: &str, missing: bool) {
     if let Ok(mut url) = Url::parse(&format!("{}/starting.html", crate::local_origin())) {
         url.query_pairs_mut().append_pair("error", reason);
+        if missing {
+            url.query_pairs_mut().append_pair("missing", "1");
+        }
         let _ = window.navigate(url);
     }
 }
@@ -101,7 +120,7 @@ pub fn start(app: &AppHandle) {
                     } else if line == "VELVET_OPEN_UPDATES" {
                         crate::open_updates(&handle);
                     } else if let Some(message) = line.strip_prefix("VELVET_STORAGE_ERROR=") {
-                        reason = Some(message.to_owned());
+                        reason = serde_json::from_str::<StorageFailure>(message).ok();
                     }
                 }
                 CommandEvent::Terminated(payload) => {
@@ -110,10 +129,11 @@ pub fn start(app: &AppHandle) {
                         state.result(Ok(()));
                     } else {
                         state.result(Err("Не удалось подтвердить остановку базы Velvet."));
-                        show_error(
-                            &window,
-                            reason.as_deref().unwrap_or("Локальный сервер завершился."),
-                        );
+                        if let Some(failure) = reason {
+                            startup_error(&window, &failure.message, failure.missing);
+                        } else {
+                            show_error(&window, "Локальный сервер завершился.");
+                        }
                     }
                     return;
                 }

@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -59,6 +60,7 @@ def gpu_status():
         result = subprocess.run(
             [command, "--query-gpu=name,driver_version,memory.total,memory.free", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=3, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         name, driver, total, free = [part.strip() for part in result.stdout.splitlines()[0].split(",")]
         return {"available": True, "name": name, "driver": driver, "total": int(total), "free": int(free)}

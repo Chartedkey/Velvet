@@ -17,7 +17,7 @@ from .engines import ENDPOINTS, NAMES, EngineError, EngineSetup, portable, probe
 class Preferences(StrictModel):
     auto_start: StrictBool = True
     stop_on_exit: StrictBool = True
-    keep_alive: int = Field(default=120, strict=True, ge=-1, le=86400)
+    keep_alive: int = Field(default=900, strict=True, ge=-1, le=86400)
     monitor: StrictBool = True
     selection: str | None = Field(default=None, min_length=1, max_length=256)
 
@@ -35,7 +35,7 @@ def owns_listener(child, port):
                for c in psutil.net_connections(kind="tcp4"))
 
 
-def launch_spec(manager, kind):
+def launch_spec(manager, kind, allow_ram=False):
     item = manager.settings().get(kind)
     if not item:
         raise EngineError("Сначала подключите установленный движок.")
@@ -61,7 +61,10 @@ def launch_spec(manager, kind):
             raise EngineError("Проверьте установку ComfyUI Portable.")
         argv = [str(folder / "python_embeded/python.exe"), "-s", str(folder / "ComfyUI/main.py"),
                 "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch",
-                "--disable-all-custom-nodes", "--disable-api-nodes"]
+                "--disable-all-custom-nodes", "--disable-api-nodes", "--disable-metadata",
+                "--reserve-vram", "1.0", "--cache-none"]
+        if not allow_ram:
+            argv.append("--gpu-only")
     return argv, folder, env
 
 
@@ -69,6 +72,7 @@ class EngineManager(EngineSetup):
     def __init__(self, storage):
         super().__init__(storage)
         self.children = {}
+        self.comfy_ram = False
         self.preferences = Preferences()
         self.preferences_path = storage.folder("data") / "engine-runtime.json"
         try:
@@ -129,7 +133,7 @@ class EngineManager(EngineSetup):
                     pass  # The job also terminates on last handle close.
         self.children.clear()
 
-    def start(self, kind, *, automatic=False):
+    def start(self, kind, *, automatic=False, allow_ram=False):
         port = urlsplit(ENDPOINTS[kind]).port
         if port_busy(port):
             try:
@@ -141,12 +145,14 @@ class EngineManager(EngineSetup):
             raise EngineError("Автозапуск выключен. Запустите движок и обновите список.")
         if self.owned(kind):
             raise EngineError("Процесс уже запущен. Дождитесь готовности API.")
-        argv, folder, env = launch_spec(self, kind)
+        argv, folder, env = launch_spec(self, kind, allow_ram)
         try:
             child = windows.EngineProcess(argv, folder, env, self.preferences.stop_on_exit)
         except Exception as error:
             raise EngineError("Windows не удалось запустить движок. Проверьте путь и права доступа.") from error
         self.children[kind] = child
+        if kind == "comfyui":
+            self.comfy_ram = allow_ram
         deadline = time.monotonic() + 90
         try:
             while time.monotonic() < deadline:

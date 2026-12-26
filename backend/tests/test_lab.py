@@ -138,7 +138,7 @@ def test_real_protocol_and_isolation(lab, tmp_path):
     assert data["peak_vram"] == 1288 and data["peak_ram"] == 39536
     assert data["total_ms"] >= data["ttft_ms"] >= 0
     body = lab.requests[-1][1]
-    assert body["keep_alive"] == 120 and body["stream"] is True and body["think"] is False
+    assert body["keep_alive"] == 900 and body["stream"] is True and body["think"] is False
     assert body["options"]["seed"] == 0 and body["options"]["num_ctx"] == 4096
     assert body["messages"] == [{"role": "system", "content": payload["system"]}, *payload["messages"]]
     assert lab.client.get(LAB).json()["loaded"]

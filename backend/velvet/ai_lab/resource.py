@@ -9,18 +9,16 @@ from ..engine_catalog import local_ollama_name, ollama_entries
 from ..engine_runtime import owns_listener
 from ..engines import EngineError
 from ..support import record
-from . import ollama
+from . import comfy, ollama
 from .ollama import MemoryLimit, number
-from .telemetry import MIB, Monitor
+from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE, Monitor
 
-VRAM_RESERVE = 1024
-RAM_RESERVE = 8192
 SAMPLE_INTERVAL = 0.25
 RELEASE_TIMEOUT = 30
 INFERENCE_TIMEOUT = 600
 
 
-def check_capacity(sample, needed=0):
+def check_capacity(sample, needed=0, hint=None):
     gpu = sample["gpu"]
     if gpu["source"] != "nvml":
         raise EngineError("NVML недоступна. Проверьте драйвер NVIDIA и повторите проверку.")
@@ -28,7 +26,7 @@ def check_capacity(sample, needed=0):
         raise MemoryLimit("Свободно менее 8 ГиБ RAM. Закройте лишние приложения.")
     if gpu["free"] < needed + VRAM_RESERVE:
         raise MemoryLimit(f"Свободно {gpu['free']} МиБ VRAM. Оценка с резервом — {needed + VRAM_RESERVE} МиБ. "
-                          "Уменьшите контекст или освободите видеопамять.")
+                          + (hint or "Уменьшите контекст или освободите видеопамять."))
 
 
 def installed(name):
@@ -51,6 +49,7 @@ class ResourceManager:
         self.state = "idle"
         self.resident = None
         self.owner = None
+        self.pending_image = None
         self.waiting = 0
         self.active_id = None
 
@@ -96,11 +95,11 @@ class ResourceManager:
             check_capacity(sample)
             await asyncio.sleep(SAMPLE_INTERVAL)
 
-    async def stable(self, needed=0, metrics=None):
+    async def stable(self, needed=0, metrics=None, hint=None):
         for i in range(3):
             if i:
                 await asyncio.sleep(SAMPLE_INTERVAL)
-            check_capacity(await self.sample(metrics if metrics is not None else {}), needed)
+            check_capacity(await self.sample(metrics if metrics is not None else {}), needed, hint)
 
     async def release(self, api):
         self.state = "releasing"
@@ -135,6 +134,8 @@ class ResourceManager:
             raise EngineError("Сначала завершите текущую задачу.")
         async with self.lock:
             with self.engines.operation("ollama", "release"):
+                if self.pending_image:
+                    await self.pending_image.recover()
                 async with ollama.client() as api:
                     await self.release(api)
                     record(self.storage, "resources", "recover")
@@ -207,10 +208,20 @@ class ResourceManager:
                 return
             if self.state == "blocked":
                 raise EngineError("Проверьте освобождение памяти перед следующим тестом.")
-            with self.engines.operation("ollama", "text"):
+            image = isinstance(body, comfy.ImageTest)
+            with self.engines.operation("comfyui" if image else "ollama", "image" if image else "text"):
                 job.update(status="running", phase="starting", started=time.monotonic())
                 job["metrics"]["queue_ms"] = round((job["started"] - job["created"]) * 1000)
                 self.active_id, self.state = job["id"], "running"
+                if image:
+                    if self.resident:
+                        job["phase"] = "releasing"
+                        async with ollama.client() as api:
+                            await self.release(api)
+                        self.state = "running"
+                    if not cancel.is_set():
+                        await comfy.ImageRun(self, job, body, cancel).run()
+                    return
                 await asyncio.to_thread(self.engines.start, "ollama", automatic=True)
                 child = await asyncio.to_thread(self.controlled)
                 if self.owner is not child:

@@ -428,3 +428,75 @@ test('lab keeps local tests separate, streams a response and controls retention'
   await nav(page, 'Чат');
   await expect(page.getByText('Отдельное сообщение')).toHaveCount(0);
 });
+
+test('image lab imports reusable file bindings and shows a local test preview', async ({ page }) => {
+  const name = 'example.safetensors';
+  let models = {};
+  const submissions: { params: { positive: string; seed: number }; allow_ram: boolean }[] = [];
+  const common = { width: 832, height: 1216, steps: 26, sampler: 'euler', scheduler: 'simple', seed: 0 };
+  const split = { diffusion_model: 'Diffusion_Models', text_encoder: 'Text_Encoders', vae: 'VAE' };
+  const bounds = { min: 1, max: 10000, type: 'int', step: 1 };
+  const files = { diffusion_model: name, text_encoder: name, vae: name };
+  await page.route('**/api/v1/lab', route => route.fulfill({ json: {
+    enabled: true, preferences: { keep_alive: 900 }, state: 'idle', queue: [], owned: {}, ram_total: 65536,
+    ram_free: 45000, cpu: 7, disk_free: 270000, vram_reserve: 1024, ram_reserve: 8192,
+    gpu: { source: 'nvml', total: 12288, free: 10240, name: 'GPU · тест' },
+  } }));
+  await page.route('**/api/v1/lab/images', route => {
+    if (route.request().method() === 'PUT') {
+      models = route.request().postDataJSON().models;
+      return route.fulfill({ json: { saved: true } });
+    }
+    if (route.request().method() === 'POST') {
+      submissions.push(route.request().postDataJSON());
+      return route.fulfill({ json: { id: 'preview' } });
+    }
+    return route.fulfill({ json: {
+      models, groups: ['Checkpoints', ...Object.values(split)].map(directory =>
+        ({ directory, files: [{ name, bytes: 1073741824 }] })),
+      profiles: {
+        sdxl: { label: 'SDXL', style: 'tags', slots: { checkpoint: 'Checkpoints' }, defaults: { ...common, cfg: 4.5, negative: '' } },
+        anima: { label: 'Anima 2B', style: 'tags', slots: split, defaults: { ...common, cfg: 4.5, negative: '' } },
+        turbo: { label: 'Krea 2 Turbo', style: 'natural', slots: split, defaults: common },
+      },
+      constraints: { width: bounds, height: bounds, steps: bounds, cfg: { ...bounds, type: 'float' }, seed: bounds,
+        sampler: { type: 'choice', choices: ['euler'] }, scheduler: { type: 'choice', choices: ['simple'] } },
+    } });
+  });
+  await page.route('**/api/v1/lab/jobs/preview/events', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'data: ' + JSON.stringify({ id: 'preview', image: 'preview.png', status: 'completed', phase: 'completed',
+      metrics: { total_ms: 3200, peak_vram: 8000, peak_ram: 24000 } }) + '\n\n',
+  }));
+  await page.route('**/api/v1/lab/jobs/preview', route => route.fulfill({ json: {} }));
+  await page.route('**/api/v1/lab/images/preview', async route => route.fulfill({
+    contentType: 'image/webp', body: await readFile('public/portrait.webp'),
+  }));
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  await nav(page, 'Тестирование ИИ');
+  const area = page.locator('.lab');
+  await area.getByRole('button', { name: 'Изображения', exact: true }).click();
+  await expect(area.getByLabel('Checkpoint')).toBeVisible();
+  await area.locator('input[type=file]').setInputFiles({
+    name: 'models.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ models: { example: { profile: 'anima', components: files, defaults: { steps: 24 } } } })),
+  });
+  await expect(area.getByLabel('Шаги')).toHaveValue('24');
+  await area.getByLabel('Разрешить ComfyUI').check();
+  await area.getByLabel('Профиль графа').selectOption('turbo');
+  await expect(area.getByLabel('Разрешить ComfyUI')).not.toBeChecked();
+  await expect(area.getByLabel('Негативный промт')).toHaveCount(0);
+  await area.getByLabel('Мои модели').selectOption('example');
+  await area.getByLabel('Промт · теги').fill('forest, mountains');
+  await area.getByLabel('Seed').fill('42');
+  await page.screenshot({path: '../docs/screenshots/lab-images.png'});
+  await area.getByRole('button', { name: 'Создать изображение' }).click();
+  await expect(area.getByAltText('Результат генерации')).toBeVisible();
+  expect(submissions[0].params.positive).toBe('forest, mountains');
+  expect(submissions[0].params.seed).toBe(42);
+  expect(submissions[0].allow_ram).toBe(false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});

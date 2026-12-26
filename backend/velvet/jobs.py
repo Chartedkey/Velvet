@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .ai_lab.comfy import ImageTest
 from .ai_lab.ollama import MemoryLimit
 from .ai_lab.resource import ResourceManager
 from .engines import EngineError
@@ -36,7 +37,7 @@ class Jobs:
         self.cancels = {}
         self.test_tasks = {}
 
-    def test_text(self, body):
+    def submit_test(self, body):
         if not self.resources:
             raise EngineError("Тест доступен в установленном Velvet для Windows.")
         if self.resources.state == "blocked":
@@ -47,8 +48,11 @@ class Jobs:
             if key not in self.cancels and len(self.tests) >= 12:
                 del self.tests[key]
         key = uuid4().hex
-        job = self.tests[key] = {"id": key, "status": "queued", "phase": "queued", "text": "",
-                                 "error": None, "metrics": {}, "created": time.monotonic()}
+        job = self.tests[key] = {
+            "id": key, "kind": "image" if isinstance(body, ImageTest) else "text",
+            "status": "queued", "phase": "queued", "text": "",
+            "error": None, "metrics": {}, "created": time.monotonic(),
+        }
         cancel = self.cancels[key] = asyncio.Event()
         task = asyncio.create_task(self.run_test(job, body, cancel))
         self.test_tasks[key] = task
@@ -69,18 +73,19 @@ class Jobs:
     async def run_test(self, job, body, cancel):
         try:
             await self.resources.execute(job, body, cancel)
-            job["status"] = "cancelled" if cancel.is_set() else "completed"
+            job["status"] = "cancelled" if cancel.is_set() and not job.get("image") else "completed"
         except Exception as error:
             if isinstance(error, MemoryLimit):
                 record(self.storage, "resources", "oom", "error")
+            engine = "ComfyUI" if job["kind"] == "image" else "Ollama"
             job.update(status="failed", error=str(error) if isinstance(error, EngineError)
-                       else "Нет корректного ответа Ollama. Проверьте локальный API и модель.")
+                       else f"Нет корректного ответа {engine}. Проверьте локальный API и модель.")
         finally:
             job["metrics"]["total_ms"] = round((time.monotonic() - job.get("started", job["created"])) * 1000)
             job["phase"] = job["status"]
             self.cancels.pop(job["id"], None)
             result = {"failed": "error", "cancelled": "cancelled"}.get(job["status"], "ok")
-            record(self.storage, "resources", "text", result)
+            record(self.storage, "resources", job["kind"], result)
 
     async def test_events(self, key):
         previous = None

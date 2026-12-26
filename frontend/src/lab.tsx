@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Activity, ArrowUp, Check, Copy, Cpu, Database, FlaskConical, Gauge, HardDrive, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
+import { ImageLab } from './imageLab';
 import { API, request } from './api';
 import type { Preferences } from './engineModels';
 
@@ -17,7 +18,7 @@ type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'p
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
-const phases: Record<string, string> = { idle: 'Готово', starting: 'Запуск Ollama', running: 'Тест выполняется',
+const phases: Record<string, string> = { idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
   checking: 'Проверка модели и памяти', queued: 'В очереди', loading: 'Загрузка модели', generating: 'Генерация',
   releasing: 'Освобождение памяти', blocked: 'Нужна проверка', cancelled: 'Остановлено', failed: 'Ошибка', completed: 'Готово' };
 const defaults = { temperature: 0.7, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, num_ctx: 4096, num_predict: 512 };
@@ -30,7 +31,7 @@ const fields = [
   ['num_predict', 'Лимит ответа', 1, 4096, 1, 'Максимум токенов ответа, включая размышления.'],
 ] as const;
 const times = [[0, 'Сразу выгружать'], [120, '2 минуты'], [300, '5 минут'], [600, '10 минут'],
-  [1800, '30 минут'], [-1, 'До выхода из Velvet']] as const;
+  [900, '15 минут'], [1800, '30 минут'], [-1, 'До выхода из Velvet']] as const;
 const gib = (n?: number | null) => n == null ? '—' : (n / 1024).toFixed(1) + ' ГиБ';
 const value = (n?: number, suffix = '') => n == null ? '—' : n.toLocaleString('ru-RU') + suffix;
 
@@ -162,7 +163,7 @@ function Stats({ metrics: m }: { metrics: Metrics }) {
 }
 
 export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => void; visible: boolean }) {
-  const [tab, setTab] = useState<'overview' | 'text'>('overview');
+  const [tab, setTab] = useState<'overview' | 'text' | 'images'>('overview');
   const [models, setModels] = useState<Model[]>();
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
@@ -269,12 +270,11 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
   const last = history.at(-1)?.content;
   const changed = history.length > 0 && historyModel !== name;
   const unavailable = !s?.enabled || s.state === 'blocked' || s.gpu.source !== 'nvml' || (!!models && !known) || changed;
-  if (!visible) return null;
-  return <main className="view-scroll lab">
+  return <main hidden={!visible} className={visible ? 'view-scroll lab' : 'lab'}>
     <div className="lab-inner">
       <div className="view-heading">
         <h1>Тестирование ИИ</h1>
-        <p>Локальные запросы к Ollama. Диалог теста хранится до закрытия страницы и не попадает в память персонажа.</p>
+        <p>Локальные тесты Ollama и ComfyUI. Диалог и изображения тестов не попадают в память персонажа.</p>
       </div>
       {(issue || lab.issue) && <div role="alert" className="lab-alert">{issue || lab.issue}</div>}
       {feedback && <div role="status" className="lab-feedback">{feedback}</div>}
@@ -287,13 +287,15 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
         <div className="lab-tabs">
           <button aria-pressed={tab === 'overview'} onClick={() => setTab('overview')}>Обзор</button>
           <button aria-pressed={tab === 'text'} onClick={() => setTab('text')}>Текст</button>
+          <button aria-pressed={tab === 'images'} onClick={() => setTab('images')}>Изображения</button>
           <button className="lab-link" onClick={settings}>Настройки движков</button>
         </div>
         {s.gpu.source !== 'nvml' && <p className="lab-alert">Нет данных NVML. Для запуска теста нужен доступ к видеокарте NVIDIA. Проверьте драйвер.</p>}
         {s.state === 'blocked' && <p className="lab-alert">Запуск приостановлен. Освободите память и нажмите «Проверить заново» в обзоре.</p>}
+        <ImageLab visible={visible && tab === 'images'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={refresh} />
         {tab === 'overview' ? <Overview s={s} busy={disabled} update={update} cancel={cancel} recover={() => void perform(async () => {
           await request('/lab/recover', 'POST'); setFeedback('Проверка завершена. Память доступна.');
-        })} /> : <>
+        })} /> : tab === 'images' ? null : <>
           <div className="lab-selector surface">
             <label>Модель Ollama
               <select value={name} disabled={disabled || !models?.length} onChange={event => {
@@ -370,7 +372,7 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
           </form>
           <p className="lab-hint"><HardDrive size={14}/> Для теста Ollama запускается из Velvet. Если она открыта отдельно, завершите её через значок в трее.</p>
         </>}
-        {result && <Stats metrics={result.metrics} />}
+        {tab === 'text' && result && <Stats metrics={result.metrics} />}
       </>}
     </div>
   </main>;

@@ -11,3 +11,4 @@ ruamel.yaml==0.19.1
 pywin32==311; sys_platform == "win32"
 httpx==0.28.1
 nvidia-ml-py==12.570.86
+websockets==15.0.1

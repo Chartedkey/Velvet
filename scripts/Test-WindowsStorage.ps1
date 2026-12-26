@@ -87,9 +87,14 @@ engine.dispose()
             Set-Content "$Root/Models/Text_Encoders/fixture/one.safetensors" 'fixture'
         }
         $Lab = Invoke-RestMethod "$Url/api/v1/lab" -WebSession $VelvetSession
-        if (!$Lab.enabled -or $Lab.state -ne 'idle' -or $Lab.preferences.keep_alive -ne 120 -or
+        if (!$Lab.enabled -or $Lab.state -ne 'idle' -or $Lab.preferences.keep_alive -ne 900 -or
             $Lab.ram_total -le 0 -or $Lab.gpu.source -notin @('nvml','smi','unavailable')) {
             throw 'The packaged test lab did not expose a valid idle hardware snapshot.'
+        }
+        $Profiles = Invoke-RestMethod "$Url/api/v1/lab/images" -WebSession $VelvetSession
+        if (!$Profiles.profiles.illustrious -or !$Profiles.profiles.anima -or !$Profiles.profiles.moss -or
+            !$Profiles.profiles.krea2 -or !$Profiles.profiles.krea2_turbo) {
+            throw 'The packaged ComfyUI profiles are missing.'
         }
         $Scan = Invoke-RestMethod "$Url/api/v1/engines/comfyui/scan" -Method Post -WebSession $VelvetSession
         $Group = $Scan.catalog.groups | Where-Object { $_.directory -eq 'Text_Encoders' }

@@ -1,0 +1,237 @@
+"""Loopback HTTP contract, independent of CUDA, ComfyUI installation and real weights."""
+import io
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from velvet import engines
+from velvet.ai_lab import comfy, resource
+from velvet.app import create_app
+from velvet.engine_runtime import EngineManager
+from velvet.storage import Storage
+
+LAB = "/api/v1/lab"
+URL = LAB + "/images"
+FILES = {"checkpoints": "fixture.safetensors", "diffusion_models": "body.safetensors",
+         "text_encoders": "te.safetensors", "vae": "vae.safetensors"}
+SPLIT = {"diffusion_model": FILES["diffusion_models"], "text_encoder": FILES["text_encoders"], "vae": FILES["vae"]}
+TEXT = "Нейтральное описание №924"
+NODE_TYPES = {
+    "CheckpointLoaderSimple": ({"ckpt_name": [FILES["checkpoints"]]}, ["MODEL", "CLIP", "VAE"]),
+    "CLIPSetLastLayer": ({"clip": "CLIP", "stop_at_clip_layer": "INT"}, ["CLIP"]),
+    "UNETLoader": ({"unet_name": [FILES["diffusion_models"]], "weight_dtype": ["default"]}, ["MODEL"]),
+    "CLIPLoader": ({"clip_name": [FILES["text_encoders"]], "type": ["stable_diffusion", "moss_image", "krea2"],
+                    "device": ["default"]}, ["CLIP"]),
+    "VAELoader": ({"vae_name": [FILES["vae"]]}, ["VAE"]),
+    "CLIPTextEncode": ({"text": "STRING", "clip": "CLIP"}, ["CONDITIONING"]),
+    "ConditioningZeroOut": ({"conditioning": "CONDITIONING"}, ["CONDITIONING"]),
+    "KSampler": ({"model": "MODEL", "positive": "CONDITIONING", "negative": "CONDITIONING",
+                  "latent_image": "LATENT", "steps": "INT", "cfg": "FLOAT", "seed": "INT",
+                  "sampler_name": ["euler", "euler_ancestral", "er_sde"], "scheduler": ["simple"],
+                  "denoise": "FLOAT"}, ["LATENT"]),
+    "EmptyLatentImage": ({"width": "INT", "height": "INT", "batch_size": "INT"}, ["LATENT"]),
+    "VAEDecode": ({"samples": "LATENT", "vae": "VAE"}, ["IMAGE"]),
+    "PreviewImage": ({"images": "IMAGE"}, []),
+}
+NODE_TYPES["EmptyFlux2LatentImage"] = NODE_TYPES["EmptyLatentImage"]
+
+
+def payload(profile="anima"):
+    files = {"checkpoint": FILES["checkpoints"]} if profile == "illustrious" else SPLIT
+    return {"binding": {"profile": profile, "components": files},
+            "params": {"positive": TEXT, "width": 256, "height": 256, "seed": 12}}
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    s = SimpleNamespace(action="", body=None, cancelled=False, started=Event(), events=[], owned=True, free=10500)
+    png = io.BytesIO()
+    Image.new("RGB", (256, 256)).save(png, "PNG")
+    foreign = [1, "foreign", {}, {"client_id": "someone_else"}]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, data, status=200):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/ws":
+                return self.send({}, 404)
+            if path == "/system_stats":
+                return self.send({"system": {"comfyui_version": "0.47.0"}})
+            if path.startswith("/models/"):
+                return self.send([] if s.action == "missing" else [FILES[path.split("/")[-1]]])
+            if path.startswith("/object_info/"):
+                kind = path.split("/")[-1]
+                inputs, outputs = NODE_TYPES[kind]
+                required = {key: [value] for key, value in inputs.items()}
+                return self.send({kind: {"input": {"required": required}, "output": outputs}})
+            if path == "/queue":
+                running = [foreign] if s.action == "foreign" else []
+                pending = []
+                if s.body and not s.cancelled:
+                    if s.action == "running":
+                        running = [s.row]
+                    if s.action == "pending":
+                        pending = [s.row]
+                return self.send({"queue_running": running, "queue_pending": pending})
+            if path.startswith("/history/"):
+                if s.action in ("pending", "lost") or (s.action == "running" and not s.cancelled):
+                    return self.send({})
+                ok = not s.cancelled and s.action != "fail"
+                image = {"filename": "temp_test_00001_.png", "type": "temp", "subfolder": ""}
+                if s.action == "path":
+                    image["filename"] = "../bad.png"
+                return self.send({s.body["prompt_id"]: {"prompt": s.row, "outputs": {"9": {"images": [image]}},
+                                  "status": {"status_str": "success" if ok else "error", "completed": ok}}})
+            if path == "/view":
+                s.events.append("view")
+                return self.send(png.getvalue())
+            self.send({}, 404)
+
+        def do_POST(self):
+            path = self.path
+            s.events.append(path)
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if path == "/prompt":
+                s.body = body
+                s.row = [1, body["prompt_id"], body["prompt"], {"client_id": body["client_id"]}]
+                s.started.set()
+                return self.send({"prompt_id": body["prompt_id"]})
+            if path == "/free":
+                assert body == {"unload_models": True, "free_memory": True}
+                return self.send(b"")
+            if path == "/api/jobs/" + s.body["prompt_id"] + "/cancel":
+                s.cancelled = True
+                return self.send({"cancelled": True})
+            self.send({}, 404)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        storage = Storage(tmp_path.resolve())
+        storage.folder("data").mkdir()
+        for kind, directory in engines.MODEL_FOLDERS.items():
+            dest = storage.folder("models") / directory
+            dest.mkdir(parents=True)
+            (dest / FILES[kind]).write_bytes(b"fixture")
+        monkeypatch.setitem(engines.ENDPOINTS, "comfyui", f"http://127.0.0.1:{server.server_port}/system_stats")
+        monkeypatch.setattr(comfy, "owns_listener", lambda *_: s.owned)
+        monkeypatch.setattr(comfy, "POLL", 0.02)
+        monkeypatch.setattr(resource, "SAMPLE_INTERVAL", 0.01)
+        s.manager = EngineManager(storage)
+        s.manager.children["comfyui"] = SimpleNamespace(alive=lambda: True, stop=lambda: None)
+        app = create_app(tmp_path)
+        app.state.engine_setup = s.manager
+        try:
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                s.client = client
+                s.rm = app.state.jobs.resources
+                monkeypatch.setattr(s.rm.monitor, "snapshot", lambda: {
+                    "gpu": {"source": "nvml", "total": 12288, "free": s.free},
+                    "ram_total": 65536, "ram_free": 48000, "cpu": 7, "disk_free": 12345,
+                })
+                assert client.get(URL).status_code == 401
+                client.post("/api/v1/session")
+                yield s
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def submit(s, body=None):
+    res = s.client.post(URL, json=body or payload())
+    assert res.status_code == 200
+    return LAB + "/jobs/" + res.json()["id"]
+
+
+def finish(s, job):
+    rows = s.client.get(job + "/events").text.splitlines()
+    result = json.loads([row[6:] for row in rows if row.startswith("data: ")][-1])
+    assert result["status"] not in ("queued", "running")
+    return result
+
+
+@pytest.mark.parametrize("profile", ["illustrious", "anima", "moss", "krea2", "krea2_turbo"])
+def test_full_image_protocol(lab, profile, tmp_path):
+    body = payload(profile)
+    assert lab.client.put(URL, json={"models": {"fixture": body["binding"]}}).is_success
+    assert lab.client.get(URL).json()["models"]["fixture"]["profile"] == profile
+    res = finish(lab, submit(lab, body))
+    assert res["status"] == "completed", res
+    assert lab.body["prompt"]["4"]["inputs"]["text"] == TEXT
+    assert lab.events == ["/prompt", "view", "/free"]
+    file = tmp_path / "Tests" / "Images" / res["image"]
+    assert lab.client.get(URL + "/" + res["id"]).content == file.read_bytes()
+    assert lab.client.get(URL + "/other").status_code == 404
+    assert lab.client.get("/api/v1/state").json()["messages"] == []
+    assert TEXT.encode() not in file.read_bytes()
+    assert TEXT not in (tmp_path / "Data" / "image-models.json").read_text()
+    assert lab.rm.pending_image is None and lab.rm.state == "idle"
+
+
+@pytest.mark.parametrize("reason", ["missing", "foreign", "external", "low", "path", "fail"])
+def test_fail_safe(lab, reason):
+    lab.action = reason
+    lab.owned = reason != "external"
+    if reason == "low":
+        lab.free = 1100
+    res = finish(lab, submit(lab))
+    assert res["status"] == "failed" and TEXT not in res["error"] and "image" not in res
+    assert lab.events == (["/prompt", "/free"] if reason in ("path", "fail") else [])
+
+
+@pytest.mark.parametrize("phase", ["running", "pending"])
+def test_only_cancel_owned_job(lab, phase):
+    lab.action = phase
+    job = submit(lab)
+    assert lab.started.wait(10)
+    second = submit(lab)
+    assert lab.client.get(second).json()["status"] == "queued"
+    assert lab.client.post(second + "/cancel").is_success
+    assert lab.client.post(job + "/cancel").is_success
+    assert finish(lab, job)["status"] == "cancelled"
+    assert lab.events == ["/prompt", "/api/jobs/" + lab.body["prompt_id"] + "/cancel", "/free"]
+    assert lab.rm.state == "idle"
+
+
+def test_lost_history_blocks_future_jobs(lab, monkeypatch):
+    monkeypatch.setattr(comfy, "DEADLINE", 0.25)
+    monkeypatch.setattr(comfy, "RELEASE", 0.25)
+    lab.action = "lost"
+    assert finish(lab, submit(lab))["status"] == "failed"
+    assert lab.rm.state == "blocked" and "/free" not in lab.events
+    assert lab.client.post(URL, json=payload()).status_code == 409
+    lab.action = ""
+    assert lab.client.post(LAB + "/recover").is_success and lab.rm.state == "idle"
+
+
+def test_invalid_config_and_manual_ram(lab, monkeypatch):
+    assert lab.client.put(URL, json={"models": {"bad": {"profile": "missing", "components": SPLIT}}}).status_code == 409
+    assert lab.client.post(URL, json={**payload(), "allow_ram": "yes"}).status_code == 422
+    assert lab.client.post(URL, json={**payload(), "params": {"positive": TEXT, "extra": 0}}).status_code == 409
+    monkeypatch.setattr(comfy, "verify_components", lambda *_: {"diffusion_model": 12 * 1024**3})
+    assert finish(lab, submit(lab))["status"] == "failed" and not lab.events
+    lab.manager.comfy_ram = True
+    assert finish(lab, submit(lab, {**payload(), "allow_ram": True}))["status"] == "completed"
+
+
+def test_ollama_release_before_image(lab, monkeypatch):
+    async def release(api):
+        lab.events.append("ollama_release")
+        lab.rm.resident = None
+    monkeypatch.setattr(lab.rm, "release", release)
+    lab.rm.resident = ("model", "digest", 4096)
+    assert finish(lab, submit(lab))["status"] == "completed"
+    assert lab.events[0:2] == ["ollama_release", "/prompt"]

@@ -111,6 +111,39 @@ engine.dispose()
         $Child.Dispose()
         $Child = $null
     }
+
+    # Reproduce a missing Data folder in this disposable installation only.
+    Rename-Item (Join-Path $Root 'Data') 'DataOffline'
+    $Child = Start-TestSidecar
+    $Failure = Read-ControlLine $Child
+    if (!$Failure.StartsWith('VELVET_STORAGE_ERROR=') -or !$Child.WaitForExit(15000)) {
+        throw 'Missing storage was not detected.'
+    }
+    $Detail = $Failure.Substring('VELVET_STORAGE_ERROR='.Length) | ConvertFrom-Json
+    if (!$Detail.missing -or $Detail.message -notmatch 'Сохранённая база Velvet недоступна') {
+        throw 'The UTF-8 recovery message was lost.'
+    }
+    $Child.Dispose()
+    $Child = $null
+    $Sidecar = Join-Path $Core 'velvet-backend.exe'
+    $Support = & $Sidecar --desktop-core $Core --support collect | ConvertFrom-Json
+    $Zip = @(Get-ChildItem (Join-Path $Root 'Logs') -Filter 'Velvet_Diagnostics_*.zip')
+    if ($LASTEXITCODE -or $Zip.Count -ne 1 -or (Test-Path "$Root/Data/velvet.sqlite3")) {
+        throw 'Offline diagnostics must work without creating a database.'
+    }
+    $Report = [System.IO.Compression.ZipFile]::OpenRead($Zip[0].FullName)
+    try {
+        if (!$Report.GetEntry('summary.txt') -or !$Report.GetEntry('storage.log')) {
+            throw 'The offline archive is incomplete.'
+        }
+    } finally { $Report.Dispose() }
+    $Recovered = & $Sidecar --desktop-core $Core --support new | ConvertFrom-Json
+    if ($LASTEXITCODE -or $Recovered -notmatch 'База подготовлена' -or !(Test-Path "$Root/DataOffline/velvet.sqlite3")) {
+        throw 'Explicit recovery failed or touched the original database.'
+    }
+    $Child = Start-TestSidecar
+    if (!(Read-ControlLine $Child).StartsWith('VELVET_URL=')) { throw 'Recovered storage did not open.' }
+    Stop-TestSidecar $Child
 } finally {
     if ($Child -and !$Child.HasExited) { $Child.Kill($true); $Child.WaitForExit() }
     $Uninstall = Join-Path $Core 'uninstall.exe'

@@ -1,0 +1,12 @@
+:root { color-scheme: dark; font: 16px/1.5 "Segoe UI", sans-serif; color: #f7effa; background: #16131a }
+body { display: grid; place-items: center; min-height: 100vh; margin: 0 }
+main { width: min(660px, 90vw); padding: 20px 0 }
+header { font: 25px Georgia, serif; color: #e4b7f4 }
+h1 { margin: 12px 0; font-size: 24px }
+p { color: #c7bbd0; overflow-wrap: anywhere }
+button { font: inherit; font-size: 14px; padding: 10px 15px; border-radius: 12px; color: inherit; background: #282031; border: 1px solid #554261; cursor: pointer; margin: 3px 4px 3px 0 }
+button.primary { background: #dfb4f2; color: #23132c; border-color: transparent; font-weight: 600 }
+button:hover { border-color: #efc8ff }
+button:disabled { opacity: .55; cursor: wait }
+footer, #confirmation { margin-top: 20px; border-top: 1px solid #44334a; padding-top: 14px }
+#result, #status { color: #efd2ff }

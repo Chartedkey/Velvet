@@ -10,6 +10,13 @@ import { CharacterEditor } from './character';
 import { activeJob, EmptyCharacter, Gallery, MemoryView, Modal, SettingsView, Studio } from './views';
 import './style.css';
 
+// Do not transmit error text, stack traces, component props or URLs.
+function reportFailure(kind: 'exception' | 'rejection') {
+  void fetch(API + '/desktop/frontend/' + kind, { method: 'POST' }).catch(() => {});
+}
+window.addEventListener('error', () => reportFailure('exception'));
+window.addEventListener('unhandledrejection', () => reportFailure('rejection'));
+
 const navigation = [
   ['chat', 'Чат', MessageCircle], ['profile', 'Профиль', UserRound], ['studio', 'Студия', Sparkles],
   ['gallery', 'Галерея', Images], ['memory', 'Память', Pin], ['settings', 'Настройки', Settings2],

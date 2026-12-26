@@ -244,6 +244,7 @@ fn check(app: AppHandle) -> Result<(), String> {
         (status.channel.clone(), read_credential("github-pat"))
     };
     tauri::async_runtime::spawn(async move {
+        app.state::<backend::Backend>().updater_event("checking ok");
         let result = match GitHub::new() {
             Ok(github) => {
                 github
@@ -257,15 +258,18 @@ fn check(app: AppHandle) -> Result<(), String> {
         match result {
             Ok(Some(update)) => {
                 status.candidate = Some(update);
+                app.state::<backend::Backend>().updater_event("available ok");
                 status.phase = "available";
                 status.message =
                     "Доступно обновление. Подпись будет проверена при скачивании.".into();
             }
             Ok(None) => {
+                app.state::<backend::Backend>().updater_event("current ok");
                 status.phase = "current";
                 status.message = "В выбранном канале нет более новой версии.".into();
             }
             Err(message) => {
+                app.state::<backend::Backend>().updater_event("check error");
                 status.phase = "error";
                 status.message = message.into();
             }
@@ -295,8 +299,10 @@ pub fn install_update(window: WebviewWindow) -> Result<(), String> {
         candidate
     };
     tauri::async_runtime::spawn(async move {
+        app.state::<backend::Backend>().updater_event("download ok");
         let result = perform_install(&app, candidate).await;
         if let Err(message) = result {
+            app.state::<backend::Backend>().updater_event("install error");
             let shared = app.state::<UpdaterState>();
             let mut status = shared.0.lock().unwrap();
             status.phase = "error";

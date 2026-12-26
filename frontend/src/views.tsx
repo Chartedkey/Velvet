@@ -156,14 +156,15 @@ const storageLabels = {
   workflows: 'Workflow', backups: 'Резервные копии', cache: 'Кэш', logs: 'Журналы',
 } as const;
 
-function StorageSettings() {
-  const [storage, setStorage] = useState<StorageStatus | null>(null);
+function StorageSettings({ storage, setStorage }: {
+  storage: StorageStatus | null; setStorage: (value: StorageStatus) => void;
+}) {
   const [error, setError] = useState('');
   function refresh() {
     setError('');
     void request<StorageStatus>('/storage').then(setStorage).catch(issue => setError(issue.message));
   }
-  useEffect(refresh, []);
+  useEffect(refresh, [setStorage]);
 
   function open(path: string) {
     setError('');
@@ -193,7 +194,39 @@ function StorageSettings() {
   </section>;
 }
 
+function LogActions() {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  async function run(action: 'collect' | 'open' | 'clear') {
+    if (action === 'clear' && !window.confirm('Очистить рабочие журналы Velvet? ZIP-архивы сохранятся.')) return;
+    setBusy(true);
+    setError('');
+    setMessage(action === 'collect' ? 'Собираем журналы…' : '');
+    try {
+      const result = await request<{ message: string }>(
+        '/desktop/logs/' + action + (action === 'clear' ? '?confirmed=true' : ''), 'POST');
+      setMessage(result.message);
+    } catch (issue) {
+      setMessage('');
+      setError((issue as Error).message);
+    } finally { setBusy(false); }
+  }
+  return <>
+    <p className="muted fine">В ZIP войдут технические события за последние 7 дней, версии движков и сведения об устройстве.
+      Архив останется на компьютере. После сборки откроется Проводник.</p>
+    <div className="actions">
+      <button disabled={busy} className="button primary small" onClick={() => void run('collect')}>Собрать журналы</button>
+      <button disabled={busy} className="button subtle small" onClick={() => void run('open')}>Открыть папку журналов</button>
+      <button disabled={busy} className="button subtle small" onClick={() => void run('clear')}>Очистить журналы</button>
+    </div>
+    {message && <p role="status">{message}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+  </>;
+}
+
 export function SettingsView({ state, save, reset }: { state: State; save: (settings: Settings) => void; reset: () => void }) {
+  const [storage, setStorage] = useState<StorageStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -207,7 +240,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
   }
   return <div className="view-scroll">
     <Heading title="Настройки" subtitle="Локальные данные, движки и аппаратный профиль." />
-    <StorageSettings />
+    <StorageSettings storage={storage} setStorage={setStorage} />
     <EngineSettings />
     <section className="surface form-section">
       <h2><Cpu size={18} /> Производительность</h2>
@@ -225,6 +258,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
     <section className="surface form-section">
       <div className="section-title"><h2><Activity size={18} /> Диагностика</h2><button className="button subtle small" disabled={busy} onClick={scan}><RefreshCw size={15} /> {busy ? 'Проверяем…' : 'Проверить устройство'}</button></div>
       {error && <p className="error">{error}</p>}
+      {storage?.can_open && <LogActions />}
       {diagnostics && <dl className="diagnostics">
         <dt>Версия</dt><dd>{diagnostics.version}</dd>
         <dt>GPU</dt><dd>{diagnostics.gpu.available ? diagnostics.gpu.name : diagnostics.gpu.reason}</dd>
@@ -241,7 +275,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
         <dt>Чат и изображения</dt><dd>Mock · демонстрационный режим</dd>
         <dt>Язык</dt><dd>Русский</dd>
         <dt>Облачные запросы</dt><dd>Выключены · $0 из $15/месяц</dd>
-        <dt>Импорт из резервной копии</dt><dd>Запланирован для M4</dd>
+        <dt>Импорт из резервной копии</dt><dd>При запуске Windows-версии, если база отсутствует</dd>
       </dl>
       <p className="muted fine">Резервная копия SQLite содержит фото, историю и настройки. Храните её локально.</p>
       <div className="actions"><a className="button subtle" href={API + '/backup'} download><Download size={16} /> Скачать резервную копию</a>

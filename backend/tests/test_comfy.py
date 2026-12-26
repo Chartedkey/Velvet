@@ -235,3 +235,50 @@ def test_ollama_release_before_image(lab, monkeypatch):
     lab.rm.resident = ("model", "digest", 4096)
     assert finish(lab, submit(lab))["status"] == "completed"
     assert lab.events[0:2] == ["ollama_release", "/prompt"]
+
+
+def test_saved_settings_and_legacy_guard(lab):
+    binding = {**payload()["binding"], "display_name": "Лес", "memory_mode": "conserve", "prompt_style": "natural"}
+    assert lab.client.put(URL, json={"models": {"fixture": binding}}).is_success
+    saved = lab.client.get(URL).json()["models"]["fixture"]
+    assert all(value == saved[k] for k, value in binding.items() if k != "components")
+    assert SPLIT.items() <= saved["components"].items()
+    path = lab.manager.preferences_path
+    path.write_text('{"keep_alive":600}')
+    old = EngineManager(lab.manager.storage)
+    assert old.preferences.protection.mode == "strict" and old.preferences.keep_alive == 600
+    old.preferences.protection.mode = "adaptive"
+    old.save(old.preferences)
+    assert EngineManager(lab.manager.storage).preferences.protection.mode == "adaptive"
+
+
+@pytest.mark.parametrize("free,expected", [(825, "completed"), (511, "failed")])
+def test_pressure_during_graph(lab, free, expected, monkeypatch):
+    snapshot = lab.rm.monitor.snapshot
+    count = 0
+
+    def observe():
+        nonlocal count
+        if lab.started.is_set() and count < 3:
+            count += 1
+            lab.free = free
+        else:
+            lab.free = 10500
+            if count == 3:
+                lab.action = ""
+        return snapshot()
+
+    lab.action = "running"
+    monkeypatch.setattr(lab.rm.monitor, "snapshot", observe)
+    result = finish(lab, submit(lab))
+    assert result["status"] == expected
+    assert result["metrics"]["min_free"] == free
+    report = result["report"]
+    assert report["runs"][0]["status"] == expected and report["parameters"]["seed"] == 12
+    encoded = json.dumps(report, ensure_ascii=False)
+    assert all(value not in encoded for value in (TEXT, "safetensors", result["id"], "png"))
+    assert "warning" not in result and lab.rm.state == "idle"
+    if free < 512:
+        assert lab.cancelled and result["reason"] == "critical_vram"
+    else:
+        assert not lab.cancelled and "image" in result

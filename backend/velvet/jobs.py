@@ -4,7 +4,9 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .ai_lab.assistant import Draft
 from .ai_lab.comfy import ImageTest
+from .ai_lab.performance import Benchmark, image_report, measurement, reason
 from .ai_lab.ollama import MemoryLimit
 from .ai_lab.resource import ResourceManager
 from .engines import EngineError
@@ -42,14 +44,18 @@ class Jobs:
             raise EngineError("Тест доступен в установленном Velvet для Windows.")
         if self.resources.state == "blocked":
             raise EngineError("Проверьте освобождение памяти в разделе «Обзор».")
+        if ((isinstance(body, Benchmark) and self.cancels)
+                or any(self.tests[k]["kind"] == "benchmark" for k in self.cancels)):
+            raise EngineError("Для серии нужна свободная очередь. Дождитесь окончания теста.")
         if len(self.cancels) >= 4:
             raise EngineError("Очередь заполнена. Дождитесь завершения теста.")
         for key in list(self.tests):
             if key not in self.cancels and len(self.tests) >= 12:
                 del self.tests[key]
         key = uuid4().hex
+        kinds = {ImageTest: "image", Draft: "prompt", Benchmark: "benchmark"}
         job = self.tests[key] = {
-            "id": key, "kind": "image" if isinstance(body, ImageTest) else "text",
+            "id": key, "kind": kinds.get(type(body), "text"),
             "status": "queued", "phase": "queued", "text": "",
             "error": None, "metrics": {}, "created": time.monotonic(),
         }
@@ -72,17 +78,29 @@ class Jobs:
 
     async def run_test(self, job, body, cancel):
         try:
-            await self.resources.execute(job, body, cancel)
+            if isinstance(body, ImageTest):
+                job["report"] = image_report(body)
+            if isinstance(body, Benchmark):
+                await body.run(self.resources, job, cancel)
+            else:
+                await self.resources.execute(job, body, cancel)
             job["status"] = "cancelled" if cancel.is_set() and not job.get("image") else "completed"
         except Exception as error:
+            job.setdefault("reason", reason(error))
             if isinstance(error, MemoryLimit):
-                record(self.storage, "resources", "oom", "error")
+                record(self.storage, "resources", job["reason"], "error")
             engine = "ComfyUI" if job["kind"] == "image" else "Ollama"
+            if isinstance(body, Benchmark):
+                engine = "движка"
             job.update(status="failed", error=str(error) if isinstance(error, EngineError)
                        else f"Нет корректного ответа {engine}. Проверьте локальный API и модель.")
         finally:
             job["metrics"]["total_ms"] = round((time.monotonic() - job.get("started", job["created"])) * 1000)
+            if isinstance(body, Draft):
+                job["text"] = ""
             job["phase"] = job["status"]
+            if isinstance(body, ImageTest) and "report" in job:
+                job["report"]["runs"].append(measurement(job))
             self.cancels.pop(job["id"], None)
             result = {"failed": "error", "cancelled": "cancelled"}.get(job["status"], "ok")
             record(self.storage, "resources", job["kind"], result)

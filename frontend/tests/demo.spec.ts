@@ -484,9 +484,9 @@ test('image lab imports reusable file bindings and shows a local test preview', 
     buffer: Buffer.from(JSON.stringify({ models: { example: { profile: 'anima', components: files, defaults: { steps: 24 } } } })),
   });
   await expect(area.getByLabel('Шаги')).toHaveValue('24');
-  await area.getByLabel('Разрешить ComfyUI').check();
+  await area.getByLabel('Размещение весов').selectOption('balanced');
   await area.getByLabel('Профиль графа').selectOption('turbo');
-  await expect(area.getByLabel('Разрешить ComfyUI')).not.toBeChecked();
+  await expect(area.getByLabel('Размещение весов')).toHaveValue('gpu');
   await expect(area.getByLabel('Негативный промт')).toHaveCount(0);
   await area.getByLabel('Мои модели').selectOption('example');
   await area.getByLabel('Промт · теги').fill('forest, mountains');
@@ -497,6 +497,64 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   expect(submissions[0].params.positive).toBe('forest, mountains');
   expect(submissions[0].params.seed).toBe(42);
   expect(submissions[0].allow_ram).toBe(false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const image = area.locator('.image-lab');
+  await image.getByLabel('Название модели').fill('Лес');
+  await image.getByLabel('Формат промта').selectOption('natural');
+  await image.getByLabel('Размещение весов').selectOption('conserve');
+  await image.getByText('Сохранить настройки модели').click();
+  await expect(image.getByText('Настройки моделей сохранены.')).toBeVisible();
+  await image.getByLabel('Мои модели').selectOption('');
+  await image.getByLabel('Мои модели').selectOption({ label: 'Лес' });
+  await expect(image.getByLabel('Размещение весов')).toHaveValue('conserve');
+  await expect(image.getByLabel('Формат промта')).toHaveValue('natural');
+
+  await page.route('**/api/v1/engines/ollama/models', route =>
+    route.fulfill({ json: { catalog: { models: [{ name: 'fixture:local' }] } } }));
+  const report = { version: '0.1.8', profile: 'anima', parameters: { seed: 42 }, runs: [{
+    status: 'completed', kind: 'text', metrics: { total_ms: 500, vram_total: 12288, ram_total: 65536, peak_vram: 9800 },
+    trace: [[0, 2050, 13200, 2, 32, 'loading'], [250, 9800, 18000, 90, 43, 'generating'], [500, 9300, 17800, 76, 46, 'generating']],
+  }] };
+  for (const [kind, result] of Object.entries({ prompt: { draft: { positive: 'A green forest.' } }, benchmark: { report } })) {
+    await page.route('**/api/v1/lab/' + kind, route => route.fulfill({ json: { id: kind } }));
+    await page.route('**/api/v1/lab/jobs/' + kind + '/events', route => route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: ' + JSON.stringify({ status: 'completed', phase: 'completed', ...result }) + '\n\n',
+    }));
+    await page.route('**/api/v1/lab/jobs/' + kind, route => route.fulfill({ json: {} }));
+  }
+  await image.getByLabel('Помощник промтов').check();
+  await expect(image.getByLabel('Режим обработки')).toHaveValue('adapt');
+  await image.getByLabel('Описание на русском языке').fill('Зелёный лес');
+  await image.getByText('Обновить список').click();
+  const outgoing = page.waitForRequest('**/api/v1/lab/prompt');
+  await image.getByText('Подготовить промт').click();
+  expect((await outgoing).postDataJSON()).toMatchObject({ model: 'fixture:local', style: 'natural', mode: 'adapt' });
+  await expect(image.getByText('A green forest.')).toBeVisible();
+  await expect(image.getByText('Создать изображение')).toBeDisabled();
+  await page.screenshot({path: '../docs/screenshots/lab-helper.png'});
+  page.once('dialog', dialog => dialog.accept());
+  await image.getByText('Перенести в поля промта').click();
+  await expect(image.getByLabel('Промт · описание')).toHaveValue('A green forest.');
+  expect(submissions).toHaveLength(1);
+  await image.getByLabel('Промт · описание').fill('A green forest at dawn.');
+  await image.getByText('Создать изображение').click();
+  await expect(image.getByAltText('Результат генерации')).toBeVisible();
+  expect(submissions[1].params.positive).toBe('A green forest at dawn.');
+  expect(submissions[1].allow_ram).toBe(true);
+  await image.getByLabel('Профиль графа').selectOption('turbo');
+  await expect(image.getByText(/Параметры изменились/)).toBeVisible();
+  await area.getByRole('button', { name: 'Производительность' }).click();
+  const perf = area.locator('.lab-performance');
+  await perf.getByText('Обновить список').click();
+  await perf.getByText('Запустить тестирование').click();
+  await expect(perf.getByLabel('Видеопамять')).toBeVisible();
+  await page.screenshot({path: '../docs/screenshots/lab-performance.png'});
+  const download = page.waitForEvent('download');
+  await perf.getByText('Сохранить отчёт').click();
+  expect(JSON.parse(await readFile(await (await download).path(), 'utf8'))).toEqual(report);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

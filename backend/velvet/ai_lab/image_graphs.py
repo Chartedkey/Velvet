@@ -60,6 +60,9 @@ class Library(StrictModel):
 
 class Binding(StrictModel):
     profile: Identifier
+    display_name: str = Field("", max_length=80, pattern=r"^[^\x00-\x1f]*$")
+    memory_mode: Literal["gpu", "balanced", "conserve"] = "gpu"
+    prompt_style: Literal["auto", "tags", "natural"] = "auto"
     components: Components
     defaults: dict[Identifier, str | StrictInt | StrictFloat] = Field(default_factory=dict)
 

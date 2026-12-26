@@ -88,6 +88,8 @@ engine.dispose()
         }
         $Lab = Invoke-RestMethod "$Url/api/v1/lab" -WebSession $VelvetSession
         if (!$Lab.enabled -or $Lab.state -ne 'idle' -or $Lab.preferences.keep_alive -ne 900 -or
+            $Lab.preferences.protection.mode -ne 'adaptive' -or $Lab.preferences.protection.reserve -ne 1024 -or
+            $Lab.preferences.protection.seconds -ne 2 -or
             $Lab.ram_total -le 0 -or $Lab.gpu.source -notin @('nvml','smi','unavailable')) {
             throw 'The packaged test lab did not expose a valid idle hardware snapshot.'
         }

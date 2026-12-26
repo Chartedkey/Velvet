@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 export interface Preferences {
+  protection?: import('./labTools').Policy;
   auto_start: boolean;
   monitor: boolean;
   keep_alive: number;

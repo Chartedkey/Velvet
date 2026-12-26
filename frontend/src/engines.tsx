@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { request } from './api';
+import { ProtectionSettings } from './labTools';
 import { ModelList } from './engineModels';
 import type { Catalog, Preferences } from './engineModels';
 
@@ -92,6 +93,8 @@ export function EngineSettings() {
     {status?.enabled === false && <p className="muted">Установка и подключение движков доступны в установленном Velvet для Windows.</p>}
     {status?.enabled && <>
       <p className="muted">Чат и студия работают в деморежиме. Просмотр моделей не запускает генерацию.</p>
+      {status.preferences && <ProtectionSettings policy={status.preferences.protection} disabled={disabled}
+        save={protection => void save({ protection })}/>}
       {status.preferences && <div>
         <label className="check"><input type="checkbox" checked={status.preferences.auto_start} disabled={disabled}
           onChange={event => void save({ auto_start: event.target.checked })} />Запускать подключённый движок при запросе списка моделей</label>

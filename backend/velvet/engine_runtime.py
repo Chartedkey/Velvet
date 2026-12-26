@@ -9,6 +9,7 @@ import psutil
 from pydantic import Field, StrictBool
 
 from . import engine_windows as windows
+from .ai_lab.guard import Protection
 from .ai_lab.config import StrictModel, read_json, write_json
 from .engine_catalog import comfy_catalog, ollama_catalog, read_api
 from .engines import ENDPOINTS, NAMES, EngineError, EngineSetup, portable, probe_api
@@ -18,6 +19,7 @@ class Preferences(StrictModel):
     auto_start: StrictBool = True
     stop_on_exit: StrictBool = True
     keep_alive: int = Field(default=900, strict=True, ge=-1, le=86400)
+    protection: Protection = Field(default_factory=Protection)
     monitor: StrictBool = True
     selection: str | None = Field(default=None, min_length=1, max_length=256)
 
@@ -35,7 +37,7 @@ def owns_listener(child, port):
                for c in psutil.net_connections(kind="tcp4"))
 
 
-def launch_spec(manager, kind, allow_ram=False):
+def launch_spec(manager, kind, allow_ram=False, conserve=False):
     item = manager.settings().get(kind)
     if not item:
         raise EngineError("Сначала подключите установленный движок.")
@@ -62,7 +64,7 @@ def launch_spec(manager, kind, allow_ram=False):
         argv = [str(folder / "python_embeded/python.exe"), "-s", str(folder / "ComfyUI/main.py"),
                 "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch",
                 "--disable-all-custom-nodes", "--disable-api-nodes", "--disable-metadata",
-                "--reserve-vram", "1.0", "--cache-none"]
+                "--reserve-vram", "1.5" if allow_ram and conserve else "1.0", "--cache-none"]
         if not allow_ram:
             argv.append("--gpu-only")
     return argv, folder, env
@@ -73,13 +75,18 @@ class EngineManager(EngineSetup):
         super().__init__(storage)
         self.children = {}
         self.comfy_ram = False
+        self.comfy_conserve = False
         self.preferences = Preferences()
         self.preferences_path = storage.folder("data") / "engine-runtime.json"
         try:
             if self.preferences_path.resolve() != self.preferences_path:
                 raise ValueError
             if self.preferences_path.exists():
-                self.preferences = Preferences.model_validate(read_json(self.preferences_path))
+                saved = read_json(self.preferences_path)
+                if isinstance(saved, dict):
+                    # Existing installations retain the immediate cutoff until the owner opts in.
+                    saved.setdefault("protection", {"mode": "strict"})
+                self.preferences = Preferences.model_validate(saved)
         except (OSError, ValueError, RuntimeError):
             # A damaged configuration must not block Velvet or enable automatic startup.
             self.preferences = Preferences(auto_start=False)
@@ -133,7 +140,7 @@ class EngineManager(EngineSetup):
                     pass  # The job also terminates on last handle close.
         self.children.clear()
 
-    def start(self, kind, *, automatic=False, allow_ram=False):
+    def start(self, kind, *, automatic=False, allow_ram=False, conserve=False):
         port = urlsplit(ENDPOINTS[kind]).port
         if port_busy(port):
             try:
@@ -145,7 +152,7 @@ class EngineManager(EngineSetup):
             raise EngineError("Автозапуск выключен. Запустите движок и обновите список.")
         if self.owned(kind):
             raise EngineError("Процесс уже запущен. Дождитесь готовности API.")
-        argv, folder, env = launch_spec(self, kind, allow_ram)
+        argv, folder, env = launch_spec(self, kind, allow_ram, conserve)
         try:
             child = windows.EngineProcess(argv, folder, env, self.preferences.stop_on_exit)
         except Exception as error:
@@ -153,6 +160,7 @@ class EngineManager(EngineSetup):
         self.children[kind] = child
         if kind == "comfyui":
             self.comfy_ram = allow_ram
+            self.comfy_conserve = conserve
         deadline = time.monotonic() + 90
         try:
             while time.monotonic() < deadline:

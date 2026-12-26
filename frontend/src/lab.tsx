@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Activity, ArrowUp, Check, Copy, Cpu, Database, FlaskConical, Gauge, HardDrive, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
+import { Performance, RunStats } from './performance';
+import type { Reading } from './performance';
 import { ImageLab } from './imageLab';
 import { API, request } from './api';
 import type { Preferences } from './engineModels';
@@ -18,7 +20,7 @@ type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'p
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
-const phases: Record<string, string> = { idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
+const phases: Record<string, string> = { benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
   checking: 'Проверка модели и памяти', queued: 'В очереди', loading: 'Загрузка модели', generating: 'Генерация',
   releasing: 'Освобождение памяти', blocked: 'Нужна проверка', cancelled: 'Остановлено', failed: 'Ошибка', completed: 'Готово' };
 const defaults = { temperature: 0.7, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, num_ctx: 4096, num_predict: 512 };
@@ -97,7 +99,10 @@ function Overview({ s, update, busy, recover, cancel }: { s: Snapshot; busy: boo
         <dt>Драйвер NVIDIA</dt><dd>{s.gpu.driver || '—'}</dd>
         <dt>Версия CUDA по драйверу</dt><dd>{s.gpu.cuda_driver || '—'}</dd>
         <dt>Источник данных</dt><dd>{s.gpu.source === 'nvml' ? 'NVML' : s.gpu.source === 'smi' ? 'nvidia-smi' : 'Недоступен'}</dd>
-        <dt>Резерв VRAM · RAM</dt><dd>{gib(s.vram_reserve)} · {gib(s.ram_reserve)}</dd>
+        <dt>Резерв VRAM для текста · RAM</dt><dd>{gib(s.vram_reserve)} · {gib(s.ram_reserve)}</dd>
+        {s.preferences.protection && <><dt>Защита изображений</dt><dd>{s.preferences.protection.mode === 'strict'
+          ? '1024 МиБ · сразу' : s.preferences.protection.mode === 'adaptive' ? '1024 МиБ · 2 с'
+          : s.preferences.protection.reserve + ' МиБ · ' + s.preferences.protection.seconds + ' с'}</dd></>}
         <dt>Свободно на диске Velvet</dt><dd>{gib(s.disk_free)}</dd>
       </dl>
     </section>
@@ -163,7 +168,8 @@ function Stats({ metrics: m }: { metrics: Metrics }) {
 }
 
 export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => void; visible: boolean }) {
-  const [tab, setTab] = useState<'overview' | 'text' | 'images'>('overview');
+  const [tab, setTab] = useState<'overview' | 'text' | 'images' | 'performance'>('overview');
+  const [latest, setLatest] = useState<Reading>();
   const [models, setModels] = useState<Model[]>();
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
@@ -288,14 +294,17 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
           <button aria-pressed={tab === 'overview'} onClick={() => setTab('overview')}>Обзор</button>
           <button aria-pressed={tab === 'text'} onClick={() => setTab('text')}>Текст</button>
           <button aria-pressed={tab === 'images'} onClick={() => setTab('images')}>Изображения</button>
+          <button aria-pressed={tab === 'performance'} onClick={() => setTab('performance')}>Производительность</button>
           <button className="lab-link" onClick={settings}>Настройки движков</button>
         </div>
         {s.gpu.source !== 'nvml' && <p className="lab-alert">Нет данных NVML. Для запуска теста нужен доступ к видеокарте NVIDIA. Проверьте драйвер.</p>}
         {s.state === 'blocked' && <p className="lab-alert">Запуск приостановлен. Освободите память и нажмите «Проверить заново» в обзоре.</p>}
-        <ImageLab visible={visible && tab === 'images'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={refresh} />
+        <Performance visible={visible && tab === 'performance'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml' || !!s.queue.length}
+          refresh={refresh} selected={model} latest={latest}/>
+        <ImageLab selectedText={model} onReading={setLatest} visible={visible && tab === 'images'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={refresh} />
         {tab === 'overview' ? <Overview s={s} busy={disabled} update={update} cancel={cancel} recover={() => void perform(async () => {
           await request('/lab/recover', 'POST'); setFeedback('Проверка завершена. Память доступна.');
-        })} /> : tab === 'images' ? null : <>
+        })} /> : tab !== 'text' ? null : <>
           <div className="lab-selector surface">
             <label>Модель Ollama
               <select value={name} disabled={disabled || !models?.length} onChange={event => {
@@ -372,7 +381,7 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
           </form>
           <p className="lab-hint"><HardDrive size={14}/> Для теста Ollama запускается из Velvet. Если она открыта отдельно, завершите её через значок в трее.</p>
         </>}
-        {tab === 'text' && result && <Stats metrics={result.metrics} />}
+        {tab === 'text' && result && <><Stats metrics={result.metrics} /><RunStats data={result} /></>}
       </>}
     </div>
   </main>;

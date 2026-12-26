@@ -1,0 +1,110 @@
+import { useEffect, useState } from 'react';
+import { RefreshCw, ShieldCheck } from 'lucide-react';
+import { API, request } from './api';
+
+export type Policy = { mode: 'strict' | 'adaptive' | 'custom'; reserve: number; seconds: number };
+const standard: Policy = { mode: 'adaptive', reserve: 1024, seconds: 2 };
+
+export function ProtectionSettings({ policy = standard, disabled, save }: {
+  policy?: Policy; disabled: boolean; save: (policy: Policy) => void;
+}) {
+  const change = (patch: Partial<Policy>) => save({ ...policy, ...patch });
+  return <div className="lab-policy">
+    <h3><ShieldCheck size={17}/> Защита видеопамяти · изображения</h3>
+    <div className="form-grid">
+      <label>Режим защиты<select value={policy.mode} disabled={disabled}
+        onChange={e => change({ mode: e.target.value as Policy['mode'] })}>
+        <option value="adaptive">Адаптивный</option><option value="strict">Строгий</option>
+        <option value="custom">Пользовательский</option>
+      </select></label>
+      {policy.mode === 'custom' && <>
+        <label>Резерв VRAM<select disabled={disabled} value={policy.reserve}
+          onChange={e => change({ reserve: Number(e.target.value) })}>
+          {[768, 1024, 1536].map(v => <option key={v} value={v}>{v} МиБ</option>)}
+        </select></label>
+        <label>Допустимая задержка<select disabled={disabled} value={policy.seconds}
+          onChange={e => change({ seconds: Number(e.target.value) })}>
+          {[1, 2, 3].map(v => <option key={v} value={v}>{v} с</option>)}
+        </select></label>
+      </>}
+    </div>
+    <small className="muted">{policy.mode === 'strict' ? 'Остановка при первом замере ниже 1024 МиБ.'
+      : 'Остановка, если свободно меньше ' + (policy.mode === 'custom' ? policy.reserve : 1024)
+        + ' МиБ непрерывно ' + (policy.mode === 'custom' ? policy.seconds : 2) + ' с. Ниже 512 МиБ — сразу.'}
+      {' '}Резерв RAM — 8 ГиБ. Проверка перед запуском без задержки.</small>
+    {policy.mode === 'custom' && policy.reserve < 1024 && <small className="lab-alert">Меньший резерв повышает риск ошибки выделения памяти.</small>}
+    {policy.mode !== 'adaptive' && <button className="text-button" disabled={disabled}
+      onClick={() => save(standard)}>Восстановить адаптивную защиту</button>}
+  </div>;
+}
+
+export type Run = { status: string; phase: string; error?: string };
+
+export function useRun<T extends Run>(refresh: () => void) {
+  const [active, setActive] = useState('');
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<T>();
+  const [error, setError] = useState('');
+  async function start(url: string, body: unknown) {
+    setPending(true); setError(''); setResult(undefined);
+    try {
+      const job = await request<{ id: string }>(url, 'POST', body);
+      setActive(job.id); refresh();
+    } catch (e) { setError((e as Error).message); } finally { setPending(false); }
+  }
+  async function cancel() {
+    try { await request('/lab/jobs/' + active + '/cancel', 'POST'); }
+    catch (e) { setError((e as Error).message); }
+  }
+  useEffect(() => {
+    if (!active) return;
+    let closed = false;
+    const url = '/lab/jobs/' + active;
+    const stream = new EventSource(API + url + '/events');
+    function accept(test: T) {
+      if (closed) return;
+      setResult(test);
+      if (['queued', 'running'].includes(test.status)) return;
+      stream.close(); closed = true; setActive(''); refresh();
+      if (test.error) setError(test.error);
+      void request(url, 'DELETE').catch(() => {});
+    }
+    stream.onmessage = event => accept(JSON.parse(event.data));
+    stream.onerror = () => {
+      if (closed) return;
+      void request<T>(url).then(accept).catch(() => {
+        if (closed) return;
+        stream.close(); closed = true; setActive(''); setError('Нет связи. Проверьте очередь в «Обзоре».');
+      });
+    };
+    return () => { closed = true; stream.close(); };
+  }, [active]);
+  return { active, pending, busy: pending || !!active, start, cancel, result, error };
+}
+
+export function ModelSelect({ value, set, disabled, selected }: {
+  value: string; set: (value: string) => void; disabled: boolean; selected?: string | null;
+}) {
+  const [names, setNames] = useState<string[]>(value ? [value] : []);
+  const [loading, setLoading] = useState(false);
+  const [issue, setIssue] = useState('');
+  async function load() {
+    setLoading(true); setIssue('');
+    try {
+      const data = await request<{ catalog: { models: {name: string}[] } }>('/engines/ollama/models', 'POST');
+      const items = data.catalog.models.map(m => m.name);
+      setNames(items);
+      set(items.find(n => n === value) || items.find(n => n === selected) || (items.length === 1 ? items[0] : ''));
+      if (!items.length) setIssue('Локальные модели не найдены.');
+    } catch (e) { setIssue((e as Error).message); } finally { setLoading(false); }
+  }
+  return <div>
+    <div className="lab-picker"><label>Локальная модель Ollama<select disabled={disabled || loading || !names.length} value={value}
+      onChange={e => set(e.target.value)}><option value="">Выберите модель</option>
+      {names.map(n => <option key={n}>{n}</option>)}</select></label>
+      <button className="button subtle small" type="button" disabled={disabled || loading}
+        onClick={() => void load()}><RefreshCw size={14}/>{loading ? 'Поиск…' : 'Обновить список'}</button>
+    </div>
+    {issue && <small role="alert">{issue}</small>}
+  </div>;
+}

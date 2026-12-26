@@ -18,6 +18,7 @@ from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, EngineError, managed_dir
 from .config import StrictModel
+from .guard import ImageGuard, SafetyStop
 from .image_graphs import Binding, address, build, check_nodes, library, verify_components
 from .ollama import MemoryLimit
 from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE
@@ -90,7 +91,25 @@ async def request(api, route, payload=None, *, params=None):
         return obj
 
 
-async def progress(job, prompt_id, client_id):
+def update_progress(job, prompt_id, graph, event):
+    data = event.get("data", {})
+    if data.get("prompt_id") != prompt_id:
+        return
+    if event.get("type") in ("executing", "progress"):
+        node = graph.get(str(data.get("node")))
+        if node:
+            # Only trust the bundled class, never a server-provided node or file name.
+            name = node["class_type"]
+            if job.get("node") != name:
+                job["node"] = name
+                job.setdefault("stages", []).append([round((time.monotonic() - job["started"]) * 1000), name])
+    if event.get("type") == "progress":
+        value, total = data.get("value"), data.get("max")
+        if type(value) is int and type(total) is int and 0 <= value <= total <= 10000 and total:
+            job["steps"] = [value, total]
+
+
+async def progress(job, prompt_id, client_id, graph):
     # The websocket only supplies progress. History and queue determine completion.
     with suppress(Exception):
         async with connect(endpoint().replace("http:", "ws:") + "/ws?clientId=" + client_id,
@@ -98,12 +117,7 @@ async def progress(job, prompt_id, client_id):
             async for raw in ws:
                 if isinstance(raw, bytes):
                     continue
-                event = json.loads(raw)
-                data = event.get("data", {})
-                if event.get("type") == "progress" and data.get("prompt_id") == prompt_id:
-                    value, total = data.get("value"), data.get("max")
-                    if type(value) is int and type(total) is int and 0 <= value <= total <= 10000 and total:
-                        job["steps"] = [value, total]
+                update_progress(job, prompt_id, graph, json.loads(raw))
 
 
 def queue_rows(queue):
@@ -133,6 +147,14 @@ class ImageRun:
         self.terminal = False
         self.cancel_sent = False
         self.baseline = 0
+        self.conserve = body.allow_ram and body.binding.memory_mode == "conserve"
+        job["memory_mode"] = ("conserve" if self.conserve else "balanced") if body.allow_ram else "gpu"
+        hint = "Попробуйте уменьшить разрешение или выбрать меньшую модель."
+        if not body.allow_ram:
+            hint = "Разрешите частичную загрузку в RAM или выберите меньшую модель."
+        elif not self.conserve:
+            hint = "Попробуйте режим «Экономия VRAM»."
+        self.guard = ImageGuard(self.manager.preferences.protection, job, hint)
 
     async def verify_owner(self):
         child = self.manager.children.get("comfyui")
@@ -143,14 +165,16 @@ class ImageRun:
     async def start(self, api):
         self.job["phase"] = "comfy_start"
         manager = self.manager
-        if manager.owned("comfyui") and manager.comfy_ram != self.body.allow_ram:
+        if manager.owned("comfyui") and (manager.comfy_ram != self.body.allow_ram
+                                         or manager.comfy_conserve != self.conserve):
             self.owner = manager.children["comfyui"]
             await self.verify_owner()
             await vacant(api)
             if not manager.preferences.auto_start:
                 raise EngineError("Для смены режима памяти включите автозапуск ComfyUI.")
             await asyncio.to_thread(manager.stop, "comfyui")
-        version = await asyncio.to_thread(manager.start, "comfyui", automatic=True, allow_ram=self.body.allow_ram)
+        version = await asyncio.to_thread(manager.start, "comfyui", automatic=True,
+                                          allow_ram=self.body.allow_ram, conserve=self.conserve)
         self.owner = manager.children.get("comfyui")
         await self.verify_owner()
         numbers = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
@@ -211,7 +235,8 @@ class ImageRun:
                 await asyncio.sleep(POLL)
                 while True:
                     try:
-                        await self.rm.stable(max(0, self.baseline - VRAM_RESERVE - 768))
+                        reserve = max(VRAM_RESERVE, self.guard.policy.limit)
+                        await self.rm.stable(max(0, self.baseline - reserve - 768), self.job["metrics"], reserve=reserve)
                         break
                     except MemoryLimit:
                         await asyncio.sleep(POLL)
@@ -219,6 +244,7 @@ class ImageRun:
                 await vacant(api)
         except Exception as error:
             self.rm.blocked()
+            self.job["release_blocked"] = True
             raise EngineError("Выгрузка ComfyUI не подтверждена. Проверьте очередь и повторите проверку в «Обзоре».") from error
         self.rm.pending_image = None
 
@@ -256,7 +282,8 @@ class ImageRun:
             return None
         self.job["phase"] = "rendering"
         self.rm.pending_image = self
-        tracking = asyncio.create_task(progress(self.job, self.prompt_id, self.client_id))
+        start = time.monotonic()
+        tracking = asyncio.create_task(progress(self.job, self.prompt_id, self.client_id, graph))
         try:
             try:
                 reply = await request(api, "/prompt", {
@@ -268,7 +295,7 @@ class ImageRun:
             if reply.get("prompt_id") != self.prompt_id:
                 raise ValueError
             task = asyncio.create_task(self.wait_image(api, output))
-            watch = asyncio.create_task(self.rm.watch(self.job["metrics"]))
+            watch = asyncio.create_task(self.rm.watch(self.job["metrics"], self.guard))
             try:
                 done, _ = await asyncio.wait((task, watch), timeout=DEADLINE, return_when=asyncio.FIRST_COMPLETED)
                 if watch in done:
@@ -280,11 +307,20 @@ class ImageRun:
                 task.cancel()
                 watch.cancel()
                 await asyncio.gather(task, watch, return_exceptions=True)
+        except MemoryLimit as error:
+            self.job["reason"] = getattr(error, "reason", "engine_oom")
+            raise
         finally:
+            end = time.monotonic()
+            self.job["metrics"]["graph_ms"] = round((end - start) * 1000)
+            self.job.pop("warning", None)
             tracking.cancel()
             await asyncio.gather(tracking, return_exceptions=True)
             if self.rm.pending_image is self:
-                await self.cleanup(api)
+                try:
+                    await self.cleanup(api)
+                finally:
+                    self.job["metrics"]["release_ms"] = round((time.monotonic() - end) * 1000)
 
     async def run(self):
         job, body = self.job, self.body
@@ -295,7 +331,9 @@ class ImageRun:
         size = tuple(node["inputs"][field] for node, field in dimensions)
         await asyncio.to_thread(prepare_disk, self.manager.storage, job["id"])
         async with client() as api:
+            before = time.monotonic()
             await self.start(api)
+            job["metrics"]["engine_ms"] = round((time.monotonic() - before) * 1000)
             if self.cancel.is_set():
                 return
             job["phase"] = "checking"
@@ -309,11 +347,8 @@ class ImageRun:
             job["metrics"]["estimated_mib"] = needed
             sample = await self.rm.sample(job["metrics"])
             if sample["ram_free"] < ram + RAM_RESERVE:
-                raise MemoryLimit("Недостаточно RAM для загрузки комплекта с резервом 8 ГиБ.")
-            hint = "Уменьшите разрешение или выберите меньшую модель."
-            if not body.allow_ram:
-                hint += " Можно разрешить частичную загрузку в RAM."
-            await self.rm.stable(needed, job["metrics"], hint)
+                raise SafetyStop("ram_limit", "Недостаточно RAM для загрузки комплекта с резервом 8 ГиБ.")
+            await self.rm.stable(needed, job["metrics"], self.guard.hint, reserve=self.guard.policy.limit)
             self.baseline = sample["gpu"]["free"]
             start = time.monotonic()
             data = await self.submit(api, graph, profile.output)

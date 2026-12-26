@@ -18,6 +18,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from .ai_lab import image_graphs
+from .ai_lab.assistant import PromptRequest
+from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
 from .ai_lab.config import user_root, write_json
 from .ai_lab.ollama import TextRequest
@@ -602,6 +604,25 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             return {"id": app.state.jobs.submit_test(body)}
         except EngineError as error:
             fail("test", str(error), 409)
+
+    @app.post(prefix + "/lab/prompt")
+    async def lab_prompt(body: PromptRequest):
+        try:
+            return {"id": app.state.jobs.submit_test(body.prepare())}
+        except EngineError as error:
+            fail("prompt", str(error), 409)
+        except (ValueError, KeyError, OSError):
+            fail("prompt", "Проверьте модель и профиль графа.", 422)
+
+    @app.post(prefix + "/lab/benchmark")
+    async def lab_benchmark(body: Benchmark):
+        try:
+            body.sequence()
+            return {"id": app.state.jobs.submit_test(body)}
+        except EngineError as error:
+            fail("benchmark", str(error), 409)
+        except (ValueError, KeyError, OSError):
+            fail("benchmark", "Проверьте модель и профиль графа.", 422)
 
     def image_manager():
         manager = app.state.engine_setup

@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Images, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
+import { ReportExport, RunStats } from './performance';
+import type { Reading, Report } from './performance';
+import { PromptHelper, usePrompt } from './promptHelper';
+import { useRun } from './labTools';
 import { API, request } from './api';
 
 type Values = Record<string, string | number>;
-type Model = { profile: string; components: Record<string, string>; defaults: Values };
+type Model = { display_name?: string; memory_mode?: string; prompt_style?: string; profile: string; components: Record<string, string>; defaults: Values };
 type Models = Record<string, Model>;
 type Profile = { label: string; style: string; defaults: Values; slots: Record<string, string> };
-type Config = {
+export type Config = {
   models: Models; profiles: Record<string, Profile>;
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
   groups: { directory: string; files: { name: string; bytes: number | null }[] }[];
 };
-type Test = { id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
+type Test = Reading & { report?: Report; id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
   metrics: { total_ms?: number; peak_vram?: number; peak_ram?: number; estimated_mib?: number } };
 const labels: Record<string, string> = { checkpoint: 'Checkpoint', diffusion_model: 'Модель диффузии',
   text_encoder: 'Текстовый энкодер', vae: 'VAE', width: 'Ширина', height: 'Высота', steps: 'Шаги', cfg: 'CFG',
@@ -21,11 +25,12 @@ const stages: Record<string, string> = { queued: 'Ожидание в очере
   releasing: 'Освобождение памяти', cancelled: 'Тест остановлен', failed: 'Тест не завершён', completed: 'Изображение готово' };
 const endpoint = '/lab/images';
 const gib = (n?: number) => n == null ? '—' : (n / 1024).toFixed(1) + ' ГиБ';
-const nameOf = (model: Model) => model.components.checkpoint || model.components.diffusion_model;
+const nameOf = (model: Model) => model.display_name || model.components.checkpoint || model.components.diffusion_model;
 const noPrompt = (values: Values) => Object.fromEntries(Object.entries(values)
   .filter(([k, v]) => !['positive', 'negative'].includes(k) && (k !== 'seed' || v !== '')));
 
-export function ImageLab({ visible, blocked, refresh }: { visible: boolean; blocked: boolean; refresh: () => void }) {
+export function ImageLab({ visible, blocked, refresh, selectedText, onReading }: {
+  selectedText?: string | null; onReading: (r: Reading) => void; visible: boolean; blocked: boolean; refresh: () => void }) {
   const [config, setConfig] = useState<Config>();
   const [modelId, setModelId] = useState('');
   const [profileId, setProfileId] = useState('');
@@ -33,23 +38,28 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
   const [params, setParams] = useState<Values>({});
   const [prompt, setPrompt] = useState('');
   const [negative, setNegative] = useState('');
-  const [allowRam, setAllowRam] = useState(false);
+  const [memory, setMemory] = useState('gpu');
+  const [displayName, setDisplayName] = useState('');
+  const [style, setStyle] = useState('auto');
+  const image = useRun<Test>(refresh);
+  const { active, result } = image;
+  const helper = usePrompt(refresh, profileId, style, JSON.stringify([modelId, files]));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
-  const [active, setActive] = useState('');
-  const [result, setResult] = useState<Test>();
+  useEffect(() => { if (result) onReading(result); }, [result, onReading]);
   const [usedSeed, setUsedSeed] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const profile = config?.profiles[profileId];
-  const disabled = busy || !!active;
+  const disabled = busy || image.busy || helper.run.busy;
 
   function select(data: Config, id: string, graph?: string) {
     const model = data.models[id];
     const key = graph || model?.profile || Object.keys(data.profiles)[0];
     setModelId(id); setProfileId(key); setFiles(model?.components || {});
     setParams({ ...noPrompt(data.profiles[key].defaults), ...model?.defaults, seed: model?.defaults.seed ?? '' });
-    setAllowRam(false); setError(''); setNote('');
+    setMemory(model?.memory_mode || 'gpu'); setDisplayName(model?.display_name || '');
+    setStyle(model?.prompt_style || 'auto'); setError(''); setNote('');
   }
   async function perform(action: () => Promise<void>) {
     setBusy(true); setError(''); setNote('');
@@ -64,30 +74,6 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
     if (visible && !config) void perform(() => load());
   }, [visible]);
 
-  useEffect(() => {
-    if (!active) return;
-    let closed = false;
-    const url = '/lab/jobs/' + active;
-    const stream = new EventSource(API + url + '/events');
-    function accept(test: Test) {
-      if (closed) return;
-      setResult(test);
-      if (['queued', 'running'].includes(test.status)) return;
-      stream.close(); closed = true; setActive(''); refresh();
-      if (test.error) setError(test.error);
-      void request(url, 'DELETE').catch(() => {});
-    }
-    stream.onmessage = event => accept(JSON.parse(event.data));
-    stream.onerror = () => {
-      if (closed) return;
-      void request<Test>(url).then(accept).catch(() => {
-        if (closed) return;
-        stream.close(); setActive(''); setError('Нет связи. Проверьте очередь в «Обзоре».');
-      });
-    };
-    return () => { closed = true; stream.close(); };
-  }, [active]);
-
   if (!visible) return null;
   const alert = error && <div className="lab-alert" role="alert">{error}</div>;
   if (!profile || !config) return <>{alert}{busy ? <p>Проверяем библиотеку…</p> :
@@ -99,7 +85,8 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
   });
   const ready = selected.every(row => row.file);
   const bytes = selected.reduce((n, row) => n + (row.file?.bytes || 0), 0);
-  const binding: Model = { profile: profileId, components: files, defaults: noPrompt(params) };
+  const tags = (style === 'auto' ? profile.style : style) === 'tags';
+  const binding: Model = { display_name: displayName.trim(), memory_mode: memory, prompt_style: style, profile: profileId, components: files, defaults: noPrompt(params) };
   const hasNegative = 'negative' in profile.defaults;
 
   async function save(models: Models, id: string) {
@@ -116,17 +103,17 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
       if (!models || typeof models !== 'object' || Array.isArray(models) || !Object.keys(models).length)
         throw new Error('В файле нет списка models. Выберите конфигурацию Velvet.');
       const ids = Object.keys(models);
+      if (ids.some(id => ['balanced', 'conserve'].includes(models[id]?.memory_mode)) &&
+          !window.confirm('Настройки из файла разрешают перенос весов в RAM. Импортировать с этим разрешением?')) return;
       if (ids.some(id => Object.prototype.hasOwnProperty.call(data.models, id)) && !window.confirm('Заменить настройки с совпадающими идентификаторами?')) return;
       await save({ ...data.models, ...models }, ids[0]);
     });
   }
   function submit() {
-    void perform(async () => {
-      const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
-      const job = await request<{ id: string }>(endpoint, 'POST', { binding, allow_ram: allowRam,
-        params: { ...params, seed, positive: prompt, ...(hasNegative ? { negative } : {}) } });
-      setResult(undefined); setActive(job.id); setUsedSeed(seed); refresh();
-    });
+    const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
+    setError(''); setNote(''); setUsedSeed(seed);
+    void image.start(endpoint, { binding, allow_ram: memory !== 'gpu',
+      params: { ...params, seed, positive: prompt, ...(hasNegative ? { negative } : {}) } });
   }
   return <div className="image-lab">
     <div className="lab-selector surface">
@@ -145,33 +132,44 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
       })}><RefreshCw size={16}/>Обновить файлы</button>
     </div>
     {note && <div className="lab-feedback" role="status">{note}</div>}
-    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (!disabled && ready && !blocked) submit(); }}>
+    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (!disabled && helper.ready && ready && !blocked && prompt.trim()) submit(); }}>
       <div className="image-left">
         <section className="surface lab-options">
           <h2><Images size={18}/>Сцена</h2>
-          <label>Промт · {profile.style === 'tags' ? 'теги' : 'описание'}
+          <PromptHelper helper={helper} disabled={disabled} selected={selectedText} canNegate={hasNegative}
+            apply={draft => {
+              if ((prompt || negative) && !window.confirm('Заменить текущие поля промта подготовленным текстом?')) return;
+              setPrompt(draft.positive); setNegative(draft.negative || ''); helper.setApplied(true);
+            }}/>
+          <label>Промт · {tags ? 'теги' : 'описание'}
             <textarea required value={prompt} maxLength={4096} rows={3} disabled={disabled} placeholder="Опишите изображение…"
               onChange={e => setPrompt(e.target.value)}/></label>
           {hasNegative ? <label>Негативный промт<textarea rows={2} maxLength={4096} placeholder="Необязательно"
             disabled={disabled} value={negative} onChange={e => setNegative(e.target.value)}/></label>
             : <span className="fine muted">В этом графе CFG равен 1. Негативный промт отключён.</span>}
           <button type="button" className="text-button" disabled={disabled} onClick={() =>
-            setPrompt(profile.style === 'tags' ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
+            setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
               : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>
-          <label className="check"><input type="checkbox" checked={allowRam} disabled={disabled}
-            onChange={e => setAllowRam(e.target.checked)}/>Разрешить ComfyUI частично хранить веса в RAM для этой модели</label>
-          <small className="muted">При смене режима Velvet перезапустит свой ComfyUI. Генерация может замедлиться.</small>
+          <label>Размещение весов<select value={memory} disabled={disabled} onChange={e => setMemory(e.target.value)}>
+            <option value="gpu">Только GPU</option>
+            <option value="balanced">Сбалансированный · разрешить RAM</option>
+            <option value="conserve">Экономия VRAM · разрешить RAM</option>
+          </select></label>
+          <small className="muted">{memory === 'gpu' ? 'Весам доступна только видеопамять.' :
+            'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5' : '1') + ' ГиБ.'}
+            {' '}При смене режима Velvet перезапустит свой ComfyUI. С RAM генерация может замедлиться.</small>
           {alert}
+          {image.error && <div role="alert" className="lab-alert">{image.error}</div>}
           {active ? <button className="button subtle" type="button" disabled={busy}
-            onClick={() => void perform(async () => { await request('/lab/jobs/' + active + '/cancel', 'POST'); })}>
+            onClick={() => void image.cancel()}>
             <Square size={15}/>Остановить генерацию</button>
-            : <button className="button primary" disabled={!ready || blocked || busy || !prompt.trim()}>
+            : <button className="button primary" disabled={!ready || blocked || disabled || !prompt.trim() || !helper.ready}>
               <Sparkles size={16}/>Создать изображение</button>}
         </section>
         <section className="surface image-result">
           <h2>{result ? stages[result.phase] || result.phase : active ? 'Ожидание' : 'Результат теста'}</h2>
           {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
-          {active && result?.steps && <small>{result.steps[0]} / {result.steps[1]}</small>}
+          {result && <RunStats data={result}/> }
           {!active && !result && <p className="muted">Здесь появится изображение. Тестовые PNG сохраняются в Tests\Images отдельно от галереи.</p>}
           {result?.image && <>
             <a href={API + endpoint + '/' + result.id} download={result.image}>
@@ -182,16 +180,23 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
           </>}
           {result && !active && <small>Seed {usedSeed} · {((result.metrics.total_ms || 0) / 1000).toFixed(1)} с · Пики по системе
             VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
+          {!active && result?.report && <ReportExport report={result.report}/>}
         </section>
       </div>
       <section className="surface lab-options">
         <h2><SlidersHorizontal size={17}/>Компоненты и параметры</h2>
+        <label>Название модели<input value={displayName} maxLength={80} disabled={disabled} placeholder="По умолчанию — имя файла"
+          onChange={e => setDisplayName(e.target.value)}/></label>
         <label>Профиль графа<select value={profileId} disabled={disabled} onChange={e => select(data, '', e.target.value)}>
           {Object.entries(data.profiles).map(([id, p]) => <option value={id} key={id}>{p.label}</option>)}
         </select></label>
+        <label>Формат промта<select value={style} disabled={disabled} onChange={e => setStyle(e.target.value)}>
+          <option value="auto">Авто · {profile.style === 'tags' ? 'теги' : 'связное описание'} по профилю</option>
+          <option value="tags">Теги</option><option value="natural">Связное описание</option>
+        </select></label>
         {selected.map(({ key, options, file }) => <label key={key}>{labels[key]}
           <select value={files[key] || ''} required disabled={disabled} onChange={e => {
-            setFiles({ ...files, [key]: e.target.value }); setAllowRam(false);
+            setFiles({ ...files, [key]: e.target.value }); setMemory('gpu');
           }}>
             <option value="" disabled>Выберите файл</option>
             {files[key] && !file && <option disabled value={files[key]}>Не найден · {files[key]}</option>}
@@ -216,7 +221,7 @@ export function ImageLab({ visible, blocked, refresh }: { visible: boolean; bloc
           const id = modelId || 'model_' + crypto.randomUUID();
           void perform(() => save({ ...data.models, [id]: binding }, id));
         }}><Save size={16}/>Сохранить настройки модели</button>
-        <small className="muted">Промты, случайный Seed и разрешение на RAM в конфигурацию не записываются.</small>
+        <small className="muted">Сохраняются название, формат, размещение весов и параметры. Тексты промтов и случайный Seed не записываются.</small>
       </section>
     </form>
   </div>;

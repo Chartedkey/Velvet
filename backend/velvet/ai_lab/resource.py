@@ -10,7 +10,9 @@ from ..engine_runtime import owns_listener
 from ..engines import EngineError
 from ..support import record
 from . import comfy, ollama
-from .ollama import MemoryLimit, number
+from .assistant import Draft
+from .guard import SafetyStop, trace, validate_sample
+from .ollama import number
 from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE, Monitor
 
 SAMPLE_INTERVAL = 0.25
@@ -18,15 +20,13 @@ RELEASE_TIMEOUT = 30
 INFERENCE_TIMEOUT = 600
 
 
-def check_capacity(sample, needed=0, hint=None):
+def check_capacity(sample, needed=0, hint=None, reserve=VRAM_RESERVE):
     gpu = sample["gpu"]
-    if gpu["source"] != "nvml":
-        raise EngineError("NVML недоступна. Проверьте драйвер NVIDIA и повторите проверку.")
-    if sample["ram_free"] < RAM_RESERVE:
-        raise MemoryLimit("Свободно менее 8 ГиБ RAM. Закройте лишние приложения.")
-    if gpu["free"] < needed + VRAM_RESERVE:
-        raise MemoryLimit(f"Свободно {gpu['free']} МиБ VRAM. Оценка с резервом — {needed + VRAM_RESERVE} МиБ. "
-                          + (hint or "Уменьшите контекст или освободите видеопамять."))
+    validate_sample(sample)
+    if gpu["free"] < needed + reserve:
+        raise SafetyStop("preflight" if needed else "vram_strict",
+                         f"Свободно {gpu['free']} МиБ VRAM. Оценка с резервом — {needed + reserve} МиБ. "
+                         + (hint or "Уменьшите контекст или освободите видеопамять."))
 
 
 def installed(name):
@@ -50,6 +50,7 @@ class ResourceManager:
         self.resident = None
         self.owner = None
         self.pending_image = None
+        self.current = None
         self.waiting = 0
         self.active_id = None
 
@@ -84,22 +85,27 @@ class ResourceManager:
     async def sample(self, metrics):
         sample = await asyncio.to_thread(self.monitor.snapshot)
         gpu = sample["gpu"]
-        if gpu["source"] == "nvml":
+        if self.current is not None:
+            trace(self.current, sample)
+        if gpu["source"] == "nvml" and type(gpu.get("free")) is int:
             metrics["peak_vram"] = max(metrics.get("peak_vram", 0), gpu["total"] - gpu["free"])
         metrics["peak_ram"] = max(metrics.get("peak_ram", 0), sample["ram_total"] - sample["ram_free"])
         return sample
 
-    async def watch(self, metrics):
+    async def watch(self, metrics, guard=None):
         while True:
             sample = await self.sample(metrics)
-            check_capacity(sample)
+            if guard:
+                guard.observe(sample, time.monotonic())
+            else:
+                check_capacity(sample)
             await asyncio.sleep(SAMPLE_INTERVAL)
 
-    async def stable(self, needed=0, metrics=None, hint=None):
+    async def stable(self, needed=0, metrics=None, hint=None, reserve=VRAM_RESERVE):
         for i in range(3):
             if i:
                 await asyncio.sleep(SAMPLE_INTERVAL)
-            check_capacity(await self.sample(metrics if metrics is not None else {}), needed, hint)
+            check_capacity(await self.sample(metrics if metrics is not None else {}), needed, hint, reserve)
 
     async def release(self, api):
         self.state = "releasing"
@@ -119,9 +125,11 @@ class ResourceManager:
                         await asyncio.sleep(SAMPLE_INTERVAL)
                 while True:
                     try:
-                        await self.stable()
+                        await self.stable(metrics=self.current["metrics"] if self.current else None)
                         break
-                    except MemoryLimit:
+                    except SafetyStop as error:
+                        if error.reason == "telemetry":
+                            raise
                         await asyncio.sleep(SAMPLE_INTERVAL)
         except Exception as error:
             self.blocked()
@@ -154,6 +162,8 @@ class ResourceManager:
             raise EngineError("Выберите текстовую модель с поддержкой диалога.")
         if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
             raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
+        if (isinstance(body, Draft) or job.get("benchmark")) and isinstance(caps, list) and "thinking" in caps:
+            body.think = False
         requested = (name, digest, body.options.num_ctx)
         if self.resident and self.resident != requested:
             job["phase"] = "releasing"
@@ -164,6 +174,7 @@ class ResourceManager:
             raise EngineError("В Ollama уже загружена сторонняя модель. Завершите её работу перед тестом.")
         # Preliminary headroom for weights, context and scratch. Verify actual placement before sending text.
         needed = 0 if rows else (size + MIB - 1) // MIB + 512 + body.options.num_ctx // 8
+        metrics["warm"] = bool(rows)
         metrics["estimated_mib"] = needed
         await self.stable(needed, metrics)
         await self.require_owner()
@@ -182,7 +193,7 @@ class ResourceManager:
         row = next((r for r in rows if r["digest"] == digest), {})
         total, gpu = number(row, "size"), number(row, "size_vram")
         if not total or not gpu or gpu < total:
-            raise MemoryLimit("Полная загрузка в GPU не подтверждена. Уменьшите контекст или выберите меньшую модель.")
+            raise SafetyStop("placement", "Полная загрузка в GPU не подтверждена. Уменьшите контекст или выберите меньшую модель.")
         metrics.update(model_mib=total // MIB, gpu_mib=gpu // MIB)
         check_capacity(await self.sample(metrics))
         await self.require_owner()
@@ -191,6 +202,8 @@ class ResourceManager:
         job["phase"] = "generating"
         keep = self.engines.preferences.keep_alive
         await ollama.chat(api, body.payload(keep), job, job["started"])
+        if isinstance(body, Draft):
+            body.preview(job)
         await self.sample(metrics)
         if not keep:
             job["phase"] = "releasing"
@@ -212,6 +225,7 @@ class ResourceManager:
             with self.engines.operation("comfyui" if image else "ollama", "image" if image else "text"):
                 job.update(status="running", phase="starting", started=time.monotonic())
                 job["metrics"]["queue_ms"] = round((job["started"] - job["created"]) * 1000)
+                self.current = job
                 self.active_id, self.state = job["id"], "running"
                 if image:
                     if self.resident:
@@ -220,6 +234,7 @@ class ResourceManager:
                             await self.release(api)
                         self.state = "running"
                     if not cancel.is_set():
+                        job["metrics"]["switch_ms"] = round((time.monotonic() - job["started"]) * 1000)
                         await comfy.ImageRun(self, job, body, cancel).run()
                     return
                 await asyncio.to_thread(self.engines.start, "ollama", automatic=True)
@@ -258,6 +273,7 @@ class ResourceManager:
             self.blocked()
             raise EngineError("Истекло время ожидания. Проверьте состояние движка и памяти.") from error
         finally:
+            self.current = None
             self.active_id = None
             if self.state != "blocked":
                 self.state = "idle"

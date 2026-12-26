@@ -60,6 +60,8 @@ def lab(tmp_path, monkeypatch):
                 s.loaded = bool(body["keep_alive"]) or s.stuck
                 return self.send({"done": True})
             assert self.path == "/api/chat"
+            if hasattr(s, "reply"):
+                return self.send({"message": {"content": s.reply}, "done": True})
             s.streams += 1
             if s.error == "oom":
                 return self.send({"error": "out of memory " + PROMPT}, 500)
@@ -283,3 +285,21 @@ def test_nvml_session(tmp_path, monkeypatch):
     assert m.snapshot()["gpu"]["cuda_driver"] == "12.8"
     m.close()
     assert calls == ["init", "close"]
+
+
+def test_local_prompt_and_protection_settings(lab):
+    policy = {"mode": "custom", "reserve": 768, "seconds": 1}
+    url = "/api/v1/engines/preferences"
+    assert lab.client.post(url, json={"protection": policy}).is_success
+    assert EngineManager(lab.manager.storage).preferences.protection.model_dump() == policy
+    assert lab.client.post(url, json={"protection": {"reserve": 0}}).status_code == 422
+    body = {"model": MODEL, "scene": PROMPT, "profile": "anima", "negative": True}
+    lab.reply = json.dumps({"positive": "a cabin", "negative": "blur"})
+    response = lab.client.post(LAB + "/prompt", json=body)
+    result = finish(lab, LAB + "/jobs/" + response.json()["id"])
+    assert result["draft"] == json.loads(lab.reply) and result["text"] == ""
+    req = lab.requests[-1][1]
+    assert req["format"]["required"] == ["positive", "negative"]
+    assert req["think"] is False and req["messages"][-1]["content"] == PROMPT
+    assert not lab.client.get("/api/v1/state").json()["messages"]
+    assert lab.client.post(LAB + "/prompt", json={**body, "profile": "krea2_turbo"}).status_code == 409

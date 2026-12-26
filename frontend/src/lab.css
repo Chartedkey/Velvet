@@ -91,3 +91,33 @@
   .image-grid { grid-template-columns: minmax(0, 1fr); }
   .image-grid > .lab-options { order: -1; }
 }
+.lab-policy, .lab-helper, .lab-draft, .lab-performance, .lab-readings { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.lab-policy, .lab-helper, .lab-draft { border:1px solid var(--line); padding:14px; background:#1b1621; border-radius:12px; }
+.lab-policy h3 { font-size:.96rem; display:flex; gap:7px; align-items:center; }
+.lab-policy h3 svg { color:var(--accent); }
+.lab-policy small, .lab-readings small, .lab-draft { line-height:1.55; font-size:.82rem; }
+.lab-policy button, .lab-draft button { justify-self:start; }
+.lab-picker { display:flex; align-items:end; flex-wrap:wrap; gap:10px; min-width:0; }
+.lab-picker label { flex:1 1 152px; min-width:0; }
+.lab-draft { background:#271d32; white-space:pre-wrap; overflow-wrap:anywhere; }
+.lab-performance .surface, .lab-performance select, .lab-performance .form-grid > * { min-width:0; max-width:100%; }
+.lab-export { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; }
+.lab-export button { justify-self:start; }
+.lab-export pre { max-height:250px; overflow:auto; background:#18131e; padding:10px; font-size:.8rem; }
+.lab-export summary, .lab-readings summary { cursor:pointer; color:var(--accent); font-size:.87rem; }
+.lab-readings { gap:7px; font-size:.83rem; color:#ecdff2; }
+.lab-plots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:10px; margin-block:12px; }
+.lab-plot { color:#ceabf6; background:#18131f; border-radius:10px; padding:10px; }
+.plot-2 { color:#7be1c4; }
+.plot-3 { color:#8dbffe; }
+.plot-4 { color:#f7b486; }
+.lab-plot svg { height:84px; width:100%; display:block; margin-block:6px; }
+.lab-plot small, .lab-plot small span { color:inherit; }
+.lab-axis, .lab-axis span { display:flex; justify-content:space-between; flex-wrap:wrap; font-size:.73rem; }
+.lab-timeline { display:flex; gap:8px 18px; flex-wrap:wrap; list-style:none; padding:0; margin-top:10px; font-size:.8rem; }
+.lab-timeline time { color:var(--accent); margin-right:6px; }
+.lab-series { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr)); gap:8px; }
+.lab-series .button { display:grid; gap:6px; text-align:left; justify-content:start; white-space:normal; font-size:.86rem; padding:10px; }
+.lab-series small { color:var(--muted); font-weight:400; }
+.lab-series [aria-pressed=true] { border-color:var(--accent); background:#372646; }
+.lab-performance .form-grid { align-items:start; }

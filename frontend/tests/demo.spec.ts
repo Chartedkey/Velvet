@@ -304,3 +304,53 @@ test('startup error, maintenance and recovery work without a running API', async
   await expect(page.getByText('Операция завершена')).toBeVisible();
   expect(calls).toEqual(['find', 'restore', 'new', 'collect', 'collect']);
 });
+
+test('engine catalogs separate local files, API visibility and saved Ollama selection', async ({ page }) => {
+  const local = { path: 'D:\\Velvet', status: 'connected', owned: false };
+  let preferences = { auto_start: true, stop_on_exit: true, selection: null as string | null };
+  await page.route('**/api/v1/engines', route => route.fulfill({ json: {
+    enabled: true, operation: null, preferences, engines: { ollama: local, comfyui: local },
+  } }));
+  await page.route('**/api/v1/engines/preferences', route => {
+    preferences = route.request().postDataJSON();
+    return route.fulfill({ json: preferences });
+  });
+  const name = 'hf.co/example/local-GGUF:Q4_K_M';
+  await page.route('**/api/v1/engines/ollama/models', route => route.fulfill({ json: {
+    version: '0.1.0', catalog: { models: [{ name, bytes: 2048, loaded: false, quantization: 'Q4_K_M' }], skipped: 0 },
+  } }));
+  for (const action of ['scan', 'models']) {
+    const checked = action === 'models';
+    await page.route('**/api/v1/engines/comfyui/' + action, route => route.fulfill({ json: {
+      catalog: { root: 'D:\\Velvet\\Models', groups: [{
+        directory: 'Text_Encoders', checked, incomplete: false,
+        files: [{ name: 'nested/encoder.safetensors', bytes: 1234, visible: checked ? true : null }],
+      }] },
+    } }));
+  }
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  await nav(page, 'Настройки');
+  const panel = page.getByRole('region', { name: 'Управление движками' });
+  const ollama = panel.getByRole('group', { name: 'Ollama', exact: true });
+  const comfy = panel.getByRole('group', { name: 'ComfyUI', exact: true });
+  const autoStart = panel.getByLabel('Запускать подключённый движок');
+  await autoStart.click();
+  await expect(autoStart).not.toBeChecked();
+  await ollama.getByText('Показать модели').click();
+  await expect(ollama.getByText('Внешний сервер')).toBeVisible();
+  await expect(ollama.getByText('Остановить', { exact: true })).toBeDisabled();
+  await ollama.getByRole('radio', { name }).click();
+  await expect.poll(() => preferences.selection).toBe(name);
+  expect(preferences.auto_start).toBe(false);
+  await comfy.getByText('Проверить папки без запуска').click();
+  await comfy.getByText(/Text_Encoders/).click();
+  await expect(comfy.getByText('nested/encoder.safetensors')).toBeVisible();
+  await expect(comfy.getByText('На диске')).toBeVisible();
+  await comfy.getByText('Обновить список моделей').click();
+  await expect(comfy.getByText('Без сверки с API', { exact: false })).toHaveCount(0);
+  if (!await comfy.locator('details[open]').count()) await comfy.locator('summary').click();
+  await expect(comfy.getByText('Имя найдено в API')).toBeVisible();
+  await expect(ollama.getByRole('radio', { name })).toBeChecked();
+});

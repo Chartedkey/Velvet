@@ -82,6 +82,15 @@ engine.dispose()
         if (!$EngineSetup.enabled -or $EngineSetup.engines.comfyui.target -ne (Join-Path $Root 'Engines/ComfyUI')) {
             throw 'The packaged Engine Setup Manager did not use the installed storage root.'
         }
+        if ($Attempt -eq 1) {
+            New-Item -ItemType Directory -Force "$Root/Models/Text_Encoders/fixture" | Out-Null
+            Set-Content "$Root/Models/Text_Encoders/fixture/one.safetensors" 'fixture'
+        }
+        $Scan = Invoke-RestMethod "$Url/api/v1/engines/comfyui/scan" -Method Post -WebSession $VelvetSession
+        $Group = $Scan.catalog.groups | Where-Object { $_.directory -eq 'Text_Encoders' }
+        if (!$EngineSetup.preferences.auto_start -or $Group.checked -or $Group.files[0].name -ne 'fixture/one.safetensors') {
+            throw 'The packaged catalog did not preserve the offline model list.'
+        }
         foreach ($Directory in @('Core','Data','Engines/Ollama','Engines/ComfyUI','Models','Workflows','Backups','Cache','Logs')) {
             if (!(Test-Path (Join-Path $Root $Directory) -PathType Container)) { throw "Missing $Directory" }
         }

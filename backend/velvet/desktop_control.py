@@ -29,7 +29,7 @@ class UpdateGate:
 
         async def prepare():
             setup = server.app.state.engine_setup
-            if (setup and setup.is_busy()) or not self.request_shutdown(server.app.state.engine):
+            if server.app.state.jobs.cancels or (setup and setup.is_busy()) or not self.request_shutdown(server.app.state.engine):
                 record(server.app.state.storage, "updater", "prepare", "busy")
                 print("VELVET_UPDATE=busy", flush=True)
                 return

@@ -354,3 +354,77 @@ test('engine catalogs separate local files, API visibility and saved Ollama sele
   await expect(comfy.getByText('Имя найдено в API')).toBeVisible();
   await expect(ollama.getByRole('radio', { name })).toBeChecked();
 });
+
+test('lab keeps local tests separate, streams a response and controls retention', async ({ page }) => {
+  const name = 'hf.co/example/test-GGUF:Q4_K_M';
+  let preferences = { auto_start: true, stop_on_exit: true, selection: null as string | null, keep_alive: 120, monitor: true };
+  const prompts: { model: string; messages: { role: string; content: string }[] }[] = [];
+  let released = false;
+  await page.route('**/api/v1/lab', route => route.fulfill({ json: {
+    enabled: true, preferences, state: 'idle', waiting: 0, queue: [], owned: { ollama: true, comfyui: false },
+    ram_total: 65536, ram_free: 45000, cpu: 7, disk_free: 270000, vram_reserve: 1024, ram_reserve: 8192,
+    gpu: { source: 'nvml', total: 12288, free: 10240, temperature: 43, load: 5, name: 'NVIDIA · тест', driver: 'тест', cuda_driver: '12.8' },
+  } }));
+  await page.route('**/api/v1/engines/preferences', route => {
+    preferences = route.request().postDataJSON();
+    return route.fulfill({ json: preferences });
+  });
+  await page.route('**/api/v1/engines/ollama/models', route => route.fulfill({ json: {
+    catalog: { models: [{ name, bytes: 5368709120, quantization: 'Q4_K_M' }] },
+  } }));
+  await page.route('**/api/v1/lab/text', route => {
+    prompts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: 'lab1' } });
+  });
+  await page.route('**/api/v1/lab/jobs/lab1/events', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: ['running', 'completed'].map(status => 'data: ' + JSON.stringify({
+      status, phase: status, text: status === 'completed' ? 'Ответ тестового сервера' : 'Ответ',
+      metrics: { tokens_s: 25, tokens: 10, peak_vram: 5010, peak_ram: 20000 },
+    }) + '\n\n').join(''),
+  }));
+  await page.route('**/api/v1/lab/jobs/lab1', route => route.fulfill({ json: { deleted: true } }));
+  await page.route('**/api/v1/lab/recover', route => {
+    released = true;
+    return route.fulfill({ json: { released } });
+  });
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  await expect(page.getByRole('heading', { name: 'Алиса', exact: true })).toBeVisible();
+  await nav(page, 'Тестирование ИИ');
+  const area = page.locator('.lab');
+  await expect(area.getByText('NVIDIA · тест')).toBeVisible();
+  await page.screenshot({path: '../docs/screenshots/lab-overview.png'});
+  await area.getByLabel('Хранить модель').selectOption('300');
+  await expect(area.getByLabel('Хранить модель')).toHaveValue('300');
+  await area.getByText('Проверить заново').click();
+  await expect.poll(() => released).toBe(true);
+  await area.getByLabel('Монитор в боковом меню').click();
+  await expect(page.locator('.lab-monitor')).toHaveCount(0);
+  await area.getByRole('button', { name: 'Текст', exact: true }).click();
+  await area.getByText('Обновить модели').click();
+  await area.getByLabel('Модель Ollama').selectOption(name);
+  await expect.poll(() => preferences.selection).toBe(name);
+  expect(preferences.keep_alive).toBe(300);
+  const input = area.getByLabel('Тестовое сообщение');
+  await input.fill('Отдельное сообщение');
+  await input.press('Enter');
+  await expect(area.getByText('Ответ тестового сервера')).toBeVisible();
+  await expect(area.getByText('25 ток/с')).toBeVisible();
+  expect(prompts[0].model).toBe(name);
+  await page.screenshot({path: '../docs/screenshots/lab-text.png'});
+  await input.fill('Продолжение');
+  await input.press('Enter');
+  await expect.poll(() => prompts.length).toBe(2);
+  expect(prompts[1].messages.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
+  await area.getByText('Повторить', { exact: true }).click();
+  await expect.poll(() => prompts.length).toBe(3);
+  expect(prompts[2]).toEqual(prompts[1]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await area.getByText('Очистить', { exact: true }).click();
+  await expect(area.getByText('Ответ тестового сервера')).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await nav(page, 'Чат');
+  await expect(page.getByText('Отдельное сообщение')).toHaveCount(0);
+});

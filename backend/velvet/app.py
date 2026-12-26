@@ -18,6 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from .ai_lab.config import user_root
+from .ai_lab.ollama import TextRequest
 from .ai_lab.presets import Presets
 from .ai_lab.registry import Identifier, ModelRegistry
 from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_database, put, records, remove, select_persona
@@ -68,7 +69,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @asynccontextmanager
     async def lifespan(app):
         app.state.engine = open_database(folder)
-        app.state.jobs = Jobs(app.state.engine, storage)
+        app.state.jobs = Jobs(app.state.engine, storage, app.state.engine_setup)
         record(storage, "backend", "startup")
         with app.state.engine.begin() as connection:
             migrate_legacy(connection)
@@ -572,6 +573,58 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             fail("desktop_required", "Обновления доступны в установленном Velvet для Windows.", 404)
         print("VELVET_OPEN_UPDATES", flush=True)
         return {"opened": True}
+
+    @app.get(prefix + "/lab")
+    async def lab_status():
+        jobs = app.state.jobs
+        if not jobs.resources:
+            return {"enabled": False}
+        return {"enabled": True, **await jobs.resources.status(),
+                "preferences": app.state.engine_setup.preferences.model_dump(),
+                "queue": [{"id": key, "phase": jobs.tests[key]["phase"]} for key in jobs.cancels]}
+
+    @app.post(prefix + "/lab/recover")
+    async def lab_recover():
+        manager = app.state.jobs.resources
+        if not manager:
+            fail("desktop_required", "Проверка доступна в установленном Velvet.", 404)
+        try:
+            await manager.recover()
+            return {"released": True}
+        except EngineError as error:
+            fail("release", str(error), 409)
+
+    @app.post(prefix + "/lab/text")
+    async def lab_text(body: TextRequest):
+        try:
+            return {"id": app.state.jobs.test_text(body)}
+        except EngineError as error:
+            fail("test", str(error), 409)
+
+    @app.get(prefix + "/lab/jobs/{key}")
+    async def lab_job(key: str):
+        job = app.state.jobs.tests.get(key)
+        if not job:
+            fail("unknown_test", "Тест завершён или не найден.", 404)
+        return job
+
+    @app.get(prefix + "/lab/jobs/{key}/events")
+    async def lab_events(key: str):
+        await lab_job(key)
+        return StreamingResponse(app.state.jobs.test_events(key), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no"})
+
+    @app.post(prefix + "/lab/jobs/{key}/cancel")
+    async def lab_cancel(key: str):
+        await lab_job(key)
+        return {"requested": app.state.jobs.cancel_test(key)}
+
+    @app.delete(prefix + "/lab/jobs/{key}")
+    async def lab_forget(key: str):
+        if key in app.state.jobs.cancels:
+            fail("busy", "Сначала остановите тест.", 409)
+        app.state.jobs.tests.pop(key, None)
+        return {"deleted": True}
 
     @app.get(prefix + "/engines")
     def engine_status():

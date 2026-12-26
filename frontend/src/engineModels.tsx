@@ -2,6 +2,8 @@ import { useState } from 'react';
 
 export interface Preferences {
   auto_start: boolean;
+  monitor: boolean;
+  keep_alive: number;
   stop_on_exit: boolean;
   selection: string | null;
 }
@@ -63,7 +65,7 @@ export function ModelList({ catalog, selected, disabled, select }: {
         <span>{model.loaded === null ? 'Статус неизвестен' : model.loaded ? 'В памяти' : 'На диске'}</span>
       </li>)}
     </ul>
-    <p className="muted fine">Выбор сохраняется для будущего теста. Чат пока работает в деморежиме.</p>
+    <p className="muted fine">Выбор доступен в разделе «Тестирование ИИ». Чат с персонажем работает в деморежиме.</p>
     {selected && <button className="button subtle small" disabled={disabled} onClick={() => select(null)}>Сбросить выбор</button>}
   </div>;
 }

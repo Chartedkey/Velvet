@@ -166,3 +166,47 @@ def read_locked(path: Path):
         ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
         raise
     return os.fdopen(descriptor, "rb")
+
+
+class EngineProcess:
+    """An OS job per launch. No process or tree is ever adopted by PID or port."""
+
+    def __init__(self, argv: list[str], cwd: Path, environment: dict, stop_on_exit: bool):
+        import win32api
+        import win32con
+        import win32job
+        import win32process
+
+        self.job = win32job.CreateJobObject(None, None)
+        if stop_on_exit:
+            info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
+            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, info)
+        # Bind the suspended process before it can create a runner. No shell,
+        # inherited pipes, console window, registry command or user arguments.
+        flags = win32con.CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW | win32con.CREATE_UNICODE_ENVIRONMENT
+        self.process, thread, self.pid, _ = win32process.CreateProcess(
+            argv[0], subprocess.list2cmdline(argv), None, None, False, flags,
+            environment, str(cwd), win32process.STARTUPINFO(),
+        )
+        try:
+            win32job.AssignProcessToJobObject(self.job, self.process)
+            win32process.ResumeThread(thread)
+        except Exception:
+            win32api.TerminateProcess(self.process, 1)
+            raise
+        finally:
+            thread.Close()
+
+    def alive(self):
+        import win32event
+        return win32event.WaitForSingleObject(self.process, 0) == win32event.WAIT_TIMEOUT
+
+    def stop(self):
+        import win32event
+        import win32job
+
+        win32job.TerminateJobObject(self.job, 0)
+        if win32event.WaitForSingleObject(self.process, 5000) != win32event.WAIT_OBJECT_0:
+            raise EngineError("Движок не подтвердил остановку. Проверьте его состояние.")
+        self.job.Close()

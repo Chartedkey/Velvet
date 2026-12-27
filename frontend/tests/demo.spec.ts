@@ -757,6 +757,13 @@ test('image model wizard checks missing files and preserves the scene and existi
   const slots = {diffusion_model:'Diffusion_Models', text_encoder:'Text_Encoders', vae:'VAE'};
   const existing = {profile:'illustrious', components:{checkpoint:'old.safetensors'}, defaults:{steps:24}};
   let models = {existing}, available = false, runs = 0;
+  const notes: Record<string,string> = {};
+  await page.route('**/api/v1/lab/models/notes', route => {
+    const {key,text} = route.request().postDataJSON();
+    if (text) notes[key] = text;
+    else delete notes[key];
+    return route.fulfill({json:notes});
+  });
   await page.route('**/api/v1/lab', route => route.fulfill({ json: {
     enabled:true, preferences:{keep_alive:900}, state:'idle', queue:[], owned:{}, ram_total:65536,
     ram_free:45000, cpu:7, disk_free:270000, vram_reserve:1024, ram_reserve:8192,
@@ -767,7 +774,7 @@ test('image model wizard checks missing files and preserves the scene and existi
     if (route.request().method() === 'POST') runs++;
     const bounds = { min:1, max:10000, type:'int', step:1 };
     return route.fulfill({json:{
-      models, groups:['Checkpoints', ...Object.values(slots)].map(directory => ({directory,
+      models, notes, groups:['Checkpoints', ...Object.values(slots)].map(directory => ({directory,
         files:directory === 'VAE' && !available ? [] : [{name:directory === 'Checkpoints' ? 'old.safetensors' : name, bytes:1024}]})),
       profiles:{
         illustrious:{label:'SDXL', style:'tags', slots:{checkpoint:'Checkpoints'}, defaults},
@@ -795,6 +802,13 @@ test('image model wizard checks missing files and preserves the scene and existi
   const area = page.locator('.lab');
   await area.getByRole('button', {name:'Изображения', exact:true}).click();
   await area.getByLabel('Промт · теги').fill('red cabin');
+  const memo = 'Мягкий свет, плохо рисует вывески';
+  await area.getByRole('button',{name:'Добавить заметку'}).click();
+  const editor = page.getByRole('dialog',{name:'Моя заметка'});
+  await editor.getByRole('textbox').fill(memo);
+  await editor.getByRole('button',{name:'Сохранить заметку'}).click();
+  await expect(area.getByText(memo, {exact:true})).toBeVisible();
+  expect(notes['Checkpoints/old.safetensors']).toBe(memo);
   await area.getByRole('button', {name:'Добавить модель'}).click();
   const wizard = page.getByRole('dialog', {name:'Добавить модель'});
   await wizard.getByLabel('Основной файл').selectOption({label:name});
@@ -822,5 +836,18 @@ test('image model wizard checks missing files and preserves the scene and existi
   await expect(area.getByText('Настройки моделей сохранены.')).toBeVisible();
   expect(models.existing).toEqual(existing);
   expect(Object.values(models)).toHaveLength(2);
+  expect(JSON.stringify(models)).not.toContain(memo);
+  await expect(area.getByText(memo, {exact:true})).toHaveCount(0);
+  await area.getByLabel('Мои модели').selectOption('existing');
+  await expect(area.getByText(memo, {exact:true})).toBeVisible();
+  await area.getByRole('button',{name:'Моя заметка · изменить'}).click();
+  await expect(editor.getByRole('textbox')).toHaveValue(memo);
+  await editor.getByRole('textbox').fill('Новая заметка');
+  await editor.getByRole('button',{name:'Сохранить заметку'}).click();
+  await expect(area.getByText('Новая заметка', {exact:true})).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await editor.getByRole('button',{name:'Удалить заметку'}).click();
+  await expect(area.getByRole('button',{name:'Добавить заметку'})).toBeVisible();
+  expect(notes).toEqual({});
   expect(runs).toBe(0);
 });

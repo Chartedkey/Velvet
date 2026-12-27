@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from .ai_lab import image_graphs, model_inspector, prompts
+from .ai_lab import image_graphs, model_inspector, model_notes, prompts
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
@@ -664,11 +664,23 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         except (ValueError, OSError, RuntimeError):
             fail("model_header", "Не удалось проверить заголовок Safetensors. Проверьте формат и полноту файла.", 422)
 
+    @app.put(prefix + "/lab/models/notes")
+    def update_model_note(body: model_notes.Edit):
+        try:
+            return model_notes.library(image_manager().storage, body)
+        except EngineError as error:
+            fail("model_notes", str(error), 409)
+
     @app.get(prefix + "/lab/images")
     def image_settings():
         manager = image_manager()
         try:
-            return image_graphs.describe(manager.storage)
+            result = image_graphs.describe(manager.storage)
+            try:
+                result["notes"] = model_notes.library(manager.storage)
+            except EngineError as error:
+                result["notes_error"] = str(error)
+            return result
         except (EngineError, OSError, ValueError, KeyError, TypeError):
             fail("image_library", "Проверьте Data/image-models.json и комплектные графы Velvet.", 409)
 

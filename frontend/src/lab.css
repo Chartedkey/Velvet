@@ -197,3 +197,7 @@
 .model-summary strong { font-size: .92rem; }
 .model-ok { color: var(--green); }
 .model-warning { color: #ffce90; }
+.model-note { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.model-note > button { display: inline-flex; gap: 7px; align-items: center; }
+.model-note > p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; line-height: 1.5; font-size: .88rem; margin: 6px 0 0; }
+.model-note .lab-options { grid-template-columns: minmax(0, 1fr); }

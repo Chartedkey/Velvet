@@ -5,6 +5,7 @@ import type { Reading, Report } from './performance';
 import { detailParams, FaceComparison, readScene, type Detail } from './faceDetail';
 import type { Crop, FaceFile } from './faceCrop';
 import { ReferenceInput, strength, type Reference } from './reference';
+import { ModelNote } from './modelNote';
 import { ModelWizard } from './modelWizard';
 import { PromptLibrary, type PromptText } from './promptLibrary';
 import { PromptHelper, usePrompt } from './promptHelper';
@@ -16,6 +17,7 @@ type Model = { display_name?: string; memory_mode?: string; prompt_style?: strin
 type Models = Record<string, Model>;
 type Profile = { label: string; style: string; defaults: Values; slots: Record<string, string> };
 export type Config = {
+  notes?: Record<string, string>; notes_error?: string;
   face_files?: FaceFile[]; models: Models; profiles: Record<string, Profile>;
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
   groups: { directory: string; incomplete?: boolean; files: { name: string; bytes: number | null }[] }[];
@@ -102,6 +104,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
     const options = data.groups.find(g => g.directory === folder)?.files.filter(f => f.bytes && /\.safetensors$/i.test(f.name)) || [];
     return { key, options, file: options.find(f => f.name === files[key]) };
   });
+  const mainSlot = profile.slots.checkpoint ? 'checkpoint' : 'diffusion_model';
+  const noteKey = files[mainSlot] && profile.slots[mainSlot] + '/' + files[mainSlot].replaceAll('\\', '/');
   const faceMode = reference?.mode === 'face';
   const detail = faceMode && reference.detail.mode !== 'single' ? reference.detail : undefined;
   const manual = detail?.mode === 'manual';
@@ -211,6 +215,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
       <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
         const updated = await request<Config>(endpoint); setConfig(updated); setNote('Список файлов обновлён.');
       })}><RefreshCw size={16}/>Обновить файлы</button>
+      {data.notes_error ? <small className="muted">{data.notes_error}</small> : noteKey &&
+        <ModelNote key={noteKey} file={noteKey} text={data.notes?.[noteKey] || ''}
+          saved={notes => setConfig(current => current && {...current, notes})}/>}
     </div>
     {note && <div className="lab-feedback" role="status">{note}</div>}
     <form className="image-grid" onSubmit={e => { e.preventDefault(); if (canSubmit) submit(); }}>

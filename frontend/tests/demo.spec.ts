@@ -750,3 +750,77 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
+
+test('image model wizard checks missing files and preserves the scene and existing model', async ({page}) => {
+  const name = 'new.safetensors';
+  const defaults = {width:832, height:1216, steps:26, seed:0, negative:'', cfg:4.5, sampler:'euler', scheduler:'simple'};
+  const slots = {diffusion_model:'Diffusion_Models', text_encoder:'Text_Encoders', vae:'VAE'};
+  const existing = {profile:'illustrious', components:{checkpoint:'old.safetensors'}, defaults:{steps:24}};
+  let models = {existing}, available = false, runs = 0;
+  await page.route('**/api/v1/lab', route => route.fulfill({ json: {
+    enabled:true, preferences:{keep_alive:900}, state:'idle', queue:[], owned:{}, ram_total:65536,
+    ram_free:45000, cpu:7, disk_free:270000, vram_reserve:1024, ram_reserve:8192,
+    gpu:{source:'nvml', total:12288, free:10240, name:'GPU · тест'},
+  } }));
+  await page.route('**/api/v1/lab/images', route => {
+    if (route.request().method() === 'PUT') models = route.request().postDataJSON().models;
+    if (route.request().method() === 'POST') runs++;
+    const bounds = { min:1, max:10000, type:'int', step:1 };
+    return route.fulfill({json:{
+      models, groups:['Checkpoints', ...Object.values(slots)].map(directory => ({directory,
+        files:directory === 'VAE' && !available ? [] : [{name:directory === 'Checkpoints' ? 'old.safetensors' : name, bytes:1024}]})),
+      profiles:{
+        illustrious:{label:'SDXL', style:'tags', slots:{checkpoint:'Checkpoints'}, defaults},
+        anima:{label:'Anima 2B', style:'tags', slots, defaults},
+      },
+      constraints:{ width:bounds, height:bounds, steps:bounds, seed:bounds, cfg:{...bounds,type:'float'},
+        sampler:{type:'choice',choices:['euler']}, scheduler:{type:'choice',choices:['simple']} },
+    }});
+  });
+  await page.route('**/api/v1/lab/models/inspect', route => {
+    expect(route.request().postDataJSON()).toEqual({directory:'Diffusion_Models', name});
+    return route.fulfill({json:{
+      family:'anima', profile:'anima', choices:['anima'], bytes:4300000000, types:['BF16'], embedded:[],
+      ready:available, confirm:false, parts:[
+        {slot:'text_encoder', directory:'Text_Encoders', status:'match', selected:name},
+        {slot:'vae', directory:'VAE', status:available ? 'match' : 'missing', selected:available ? name : '',
+          expected:'qwen_image_vae.safetensors', bytes:253806246, url:'https://example.test/vae'},
+      ], capacity:available ? {gpu:7350, offload:6500, free:10240, ram:17350, ram_free:45000, advice:'Можно начать с режима «Только GPU».'} : undefined,
+    }});
+  });
+  await reset(page);
+  await page.getByRole('button', {name:'Открыть демо'}).click();
+  await expect(page.getByRole('heading', {name:'Алиса', exact:true})).toBeVisible();
+  await nav(page, 'Тестирование ИИ');
+  const area = page.locator('.lab');
+  await area.getByRole('button', {name:'Изображения', exact:true}).click();
+  await area.getByLabel('Промт · теги').fill('red cabin');
+  await area.getByRole('button', {name:'Добавить модель'}).click();
+  const wizard = page.getByRole('dialog', {name:'Добавить модель'});
+  await wizard.getByLabel('Основной файл').selectOption({label:name});
+  await expect(wizard.getByText('Файл не найден')).toBeVisible();
+  await expect(wizard.getByText(/Models\/VAE/)).toContainText('qwen_image_vae');
+  const apply = wizard.getByRole('button', {name:'Подставить настройки'});
+  await expect(apply).toBeDisabled();
+  await page.setViewportSize({width:390,height:800});
+  expect(await wizard.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  available = true;
+  await wizard.getByRole('button', {name:'Проверить повторно'}).click();
+  await expect(apply).toBeEnabled();
+  await expect(wizard.getByLabel('Экономия VRAM')).not.toBeChecked();
+  await apply.click();
+  await page.setViewportSize({width:1440,height:900});
+  await expect(area.getByLabel('Мои модели')).toHaveValue('');
+  await expect(area.getByLabel('Промт · теги')).toHaveValue('red cabin');
+  await expect(area.getByLabel('Размещение весов')).toHaveValue('gpu');
+  await expect(area.getByLabel('Профиль графа')).toHaveCount(0);
+  await area.getByLabel('Расширенные настройки').check();
+  await expect(area.getByLabel('Профиль графа')).toHaveValue('anima');
+  await expect(area.getByRole('combobox',{name:'VAE',exact:true})).toHaveValue(name);
+  expect(models).toEqual({existing});
+  await area.getByRole('button',{name:'Сохранить настройки модели'}).click();
+  await expect(area.getByText('Настройки моделей сохранены.')).toBeVisible();
+  expect(models.existing).toEqual(existing);
+  expect(Object.values(models)).toHaveLength(2);
+  expect(runs).toBe(0);
+});

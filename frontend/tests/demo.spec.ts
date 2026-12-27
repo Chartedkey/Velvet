@@ -845,6 +845,7 @@ test('image model wizard checks missing files and preserves the scene and existi
   await editor.getByRole('textbox').fill('Новая заметка');
   await editor.getByRole('button',{name:'Сохранить заметку'}).click();
   await expect(area.getByText('Новая заметка', {exact:true})).toBeVisible();
+  await area.getByRole('button',{name:'Моя заметка · изменить'}).click();
   page.once('dialog', dialog => dialog.accept());
   await editor.getByRole('button',{name:'Удалить заметку'}).click();
   await expect(area.getByRole('button',{name:'Добавить заметку'})).toBeVisible();

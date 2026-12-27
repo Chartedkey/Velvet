@@ -1,11 +1,12 @@
-"""One local img2img input. Never trust a browser path, filename or embedded metadata."""
+"""One local full-frame or face reference. Never trust a browser path, filename or embedded metadata."""
 import base64
 import io
 from contextlib import contextmanager
+from typing import Literal
 from uuid import uuid4
 
 from PIL import Image, ImageOps
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..engines import EngineError, managed_dir
 from .config import StrictModel
@@ -14,9 +15,24 @@ from .telemetry import MIB
 LIMIT = 8 * MIB
 
 
+class Crop(StrictModel):
+    # Source pixels after EXIF orientation. Square to match CLIP Vision's input.
+    x: int = Field(ge=0, strict=True)
+    y: int = Field(ge=0, strict=True)
+    side: int = Field(ge=32, le=4000, strict=True)
+
+
 class Reference(StrictModel):
+    mode: Literal["frame", "face"] = "frame"
+    crop: Crop | None = None
     data: str = Field(min_length=4, max_length=4 * ((LIMIT + 2) // 3), repr=False)
     strength: int = Field(default=45, ge=5, le=95, strict=True)
+
+    @model_validator(mode="after")
+    def check_mode(self):
+        if (self.mode == "face") != (self.crop is not None):
+            raise ValueError("A crop is required only for face mode")
+        return self
 
 
 def input_folder(storage):
@@ -34,6 +50,12 @@ def normalize(ref, size):
             if image.width * image.height > 16_000_000 or getattr(image, "n_frames", 1) != 1:
                 raise ValueError
             source = ImageOps.exif_transpose(image).convert("RGB")
+            if ref.crop:
+                c = ref.crop
+                if c.x + c.side > source.width or c.y + c.side > source.height:
+                    raise EngineError("Выделите лицо внутри изображения.")
+                source = source.crop((c.x, c.y, c.x + c.side, c.y + c.side))
+                size = (224, 224)
             canvas = ImageOps.fit(source, size, method=Image.Resampling.LANCZOS)
             canvas.info.clear()
             encoded = io.BytesIO()

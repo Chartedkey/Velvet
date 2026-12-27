@@ -2,6 +2,7 @@
 import os
 import socket
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -9,6 +10,7 @@ import psutil
 from pydantic import Field, StrictBool
 
 from . import engine_windows as windows
+from .ai_lab.face import extension
 from .ai_lab.guard import Protection
 from .ai_lab.reference import input_folder
 from .ai_lab.config import StrictModel, read_json, write_json
@@ -81,6 +83,7 @@ class EngineManager(EngineSetup):
         self.children = {}
         self.comfy_ram = False
         self.comfy_conserve = False
+        self.comfy_face = False
         self.preferences = Preferences()
         self.preferences_path = storage.folder("data") / "engine-runtime.json"
         try:
@@ -150,7 +153,7 @@ class EngineManager(EngineSetup):
                     pass  # The job also terminates on last handle close.
         self.children.clear()
 
-    def start(self, kind, *, automatic=False, allow_ram=False, conserve=False):
+    def start(self, kind, *, automatic=False, allow_ram=False, conserve=False, face_mode=False):
         port = urlsplit(ENDPOINTS[kind]).port
         if port_busy(port):
             try:
@@ -163,6 +166,10 @@ class EngineManager(EngineSetup):
         if self.owned(kind):
             raise EngineError("Процесс уже запущен. Дождитесь готовности API.")
         argv, folder, env = launch_spec(self, kind, allow_ram, conserve)
+        with extension(self.storage) if face_mode and kind == "comfyui" else nullcontext([]) as args:
+            return self._spawn(kind, port, argv + args, folder, env, allow_ram, conserve, face_mode)
+
+    def _spawn(self, kind, port, argv, folder, env, allow_ram, conserve, face_mode):
         try:
             child = windows.EngineProcess(argv, folder, env, self.preferences.stop_on_exit)
         except Exception as error:
@@ -171,6 +178,7 @@ class EngineManager(EngineSetup):
         if kind == "comfyui":
             self.comfy_ram = allow_ram
             self.comfy_conserve = conserve
+            self.comfy_face = face_mode
         deadline = time.monotonic() + 90
         try:
             while time.monotonic() < deadline:

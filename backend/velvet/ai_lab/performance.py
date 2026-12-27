@@ -13,7 +13,7 @@ from .image_graphs import Binding, address, build, library
 from .ollama import MemoryLimit, Options, TextRequest, Turn
 
 METRICS = {
-    "critical_first", "peak_encode", "peak_sample", "peak_decode",
+    "critical_first", "peak_face", "peak_encode", "peak_sample", "peak_decode",
     "queue_ms", "load_ms", "ttft_ms", "tokens_s", "tokens", "prompt_tokens", "estimated_mib",
     "peak_vram", "peak_ram", "min_free", "low_ms", "warm", "vram_total", "ram_total",
     "engine_ms", "graph_ms", "release_ms", "switch_ms", "total_ms", "after_free",
@@ -49,6 +49,7 @@ def image_report(image):
             parameters[flag] = 1
     if image.reference:
         parameters["reference_strength"] = image.reference.strength
+        parameters["reference_mode"] = image.reference.mode
     return {"version": app_version(), "profile": image.binding.profile, "parameters": parameters, "runs": []}
 
 

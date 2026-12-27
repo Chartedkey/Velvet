@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from velvet import engines
-from velvet.ai_lab import comfy, resource
+from velvet.ai_lab import comfy, face, resource
 from velvet.app import create_app
 from velvet.engine_runtime import EngineManager
 from velvet.storage import Storage
@@ -40,6 +40,12 @@ NODE_TYPES = {
     "VAEEncode": ({"pixels": "IMAGE", "vae": "VAE"}, ["LATENT"]),
     "VAEDecodeTiled": ({"samples": "LATENT", "vae": "VAE", "tile_size": "INT", "overlap": "INT",
                        "temporal_size": "INT", "temporal_overlap": "INT"}, ["IMAGE"]),
+    "IPAdapterModelLoader": ({"ipadapter_file": [face.ADAPTER]}, ["IPADAPTER"]),
+    "CLIPVisionLoader": ({"clip_name": [face.VISION]}, ["CLIP_VISION"]),
+    "IPAdapterAdvanced": ({"model": "MODEL", "clip_vision": "CLIP_VISION", "ipadapter": "IPADAPTER",
+                           "image": "IMAGE", "weight": "FLOAT", "weight_type": ["linear"],
+                           "combine_embeds": ["concat"], "embeds_scaling": ["V only"],
+                           "start_at": "FLOAT", "end_at": "FLOAT"}, ["MODEL"]),
     "ModelComputeDtype": ({"model": "MODEL", "dtype": ["default", "bf16"]}, ["MODEL"]),
     "VAEDecode": ({"samples": "LATENT", "vae": "VAE"}, ["IMAGE"]),
     "PreviewImage": ({"images": "IMAGE"}, []),
@@ -79,11 +85,13 @@ def lab(tmp_path, monkeypatch):
                 return self.send([] if s.action == "missing" else [FILES[path.split("/")[-1]]])
             if path.startswith("/object_info/"):
                 kind = path.split("/")[-1]
+                if kind == "IPAdapterAdvanced" and s.action == "missing_adapter":
+                    return self.send({})
                 if kind == "LoadImage":
                     refs = list((tmp_path / "Tests/ComfyInput").glob("*.png"))
                     assert len(refs) == 1
                     with Image.open(refs[0]) as ref:
-                        assert ref.size == (256, 256)
+                        assert ref.size == ((224, 224) if s.manager.comfy_face else (256, 256))
                     inputs, outputs = {"image": [refs[0].name]}, ["IMAGE", "MASK"]
                 else:
                     inputs, outputs = NODE_TYPES[kind]
@@ -333,3 +341,29 @@ def test_recoverable_krea_matrix_error(lab):
     result = finish(lab, submit(lab, {**payload("krea2_turbo"), "allow_ram": True, "bf16": True}))
     assert result["status"] == "completed"
     assert lab.body["prompt"]["10"]["inputs"]["dtype"] == "bf16"
+
+
+def test_face_no_silent_fallback(lab, tmp_path, monkeypatch):
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 240), "blue").save(buf, "PNG")
+    data = base64.b64encode(buf.getvalue()).decode()
+    request = {**payload("illustrious"), "reference": {"strength": 60, "mode": "face", "data": data,
+                                                       "crop": {"x": 40, "y": 20, "side": 180}}}
+    result = finish(lab, submit(lab, request))
+    assert result["status"] == "failed" and "IP-Adapter" in result["error"]
+    assert not lab.body and lab.manager.owned("comfyui")
+    monkeypatch.setattr(face, "sources", lambda _: {})
+    monkeypatch.setattr(face, "verify_weights", lambda _: {name: size for name, (size, _) in face.WEIGHTS.items()})
+    lab.manager.comfy_face = True
+    lab.action = "missing_adapter"
+    result = finish(lab, submit(lab, request))
+    assert result["status"] == "failed" and "IP-Adapter" in result["error"] and not lab.body
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+    lab.action = "complete"
+    result = finish(lab, submit(lab, request))
+    assert result["status"] == "completed", result
+    assert lab.body["prompt"]["13"]["class_type"] == "IPAdapterAdvanced"
+    assert lab.body["prompt"]["7"]["inputs"]["denoise"] == 1
+    assert result["metrics"]["estimated_mib"] > 3200
+    assert data not in json.dumps(result) and "crop" not in json.dumps(result)
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())

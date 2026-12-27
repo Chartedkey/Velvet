@@ -9,6 +9,7 @@ from pydantic import Field, StrictFloat, StrictInt, model_validator
 
 from ..engine_catalog import relative_name
 from ..engines import MODEL_FOLDERS, EngineError
+from . import face
 from .config import StrictModel, bundled_root, local_path, read_json, relative_path
 from .registry import Components, Identifier, WorkflowSpec
 
@@ -84,7 +85,10 @@ class ImageLibrary(StrictModel):
 
 
 def validate_links(graph, output, *, runtime=False):
-    allowed = NODES | ({"LoadImage", "VAEEncode", "VAEDecodeTiled", "ModelComputeDtype"} if runtime else set())
+    allowed = NODES
+    if runtime:
+        allowed = NODES | {"LoadImage", "VAEEncode", "VAEDecodeTiled", "ModelComputeDtype",
+                           "CLIPVisionLoader", "IPAdapterModelLoader", "IPAdapterAdvanced"}
     seen = set()
     visiting = set()
 
@@ -247,7 +251,7 @@ def describe(storage):
         profiles[key] = {"label": profile.label, "style": profile.prompt_style, "defaults": defaults,
                          "slots": {s: MODEL_FOLDERS[SLOTS[s][0]] for s in profile.components}}
     return {"profiles": profiles, "constraints": config.param_constraints, "models": data.models,
-            "groups": comfy_catalog(storage, False)["groups"]}
+            "face_files": face.components(storage), "groups": comfy_catalog(storage, False)["groups"]}
 
 
 def configure_run(graph, body, filename):
@@ -266,6 +270,9 @@ def configure_run(graph, body, filename):
         if not filename:
             raise EngineError("Референс недоступен.")
         graph["10"] = {"class_type": "LoadImage", "inputs": {"image": filename}}
-        graph["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["1", 2]}}
-        graph["7"]["inputs"]["denoise"] = (100 - body.reference.strength) / 100
+        if body.reference.mode == "face":
+            face.apply(graph, body.reference.strength)
+        else:
+            graph["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["1", 2]}}
+            graph["7"]["inputs"]["denoise"] = (100 - body.reference.strength) / 100
     validate_links(graph, "9", runtime=True)

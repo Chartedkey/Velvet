@@ -7,7 +7,7 @@ import type { Config } from './imageLab';
 
 type Point = [number, number | null, number, number | null, number | null, string];
 export type Reading = {
-  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
+  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_face'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
   trace?: Point[]; stages?: [number, string][]; node?: string; steps?: number[]; interval_ms?: number;
   warning?: {free: number; elapsed_ms: number}; memory_mode?: string;
   protection?: {reserve: number; seconds: number; mode: string};
@@ -15,7 +15,8 @@ export type Reading = {
 export type Report = { version: string; profile: string; parameters: Record<string, string | number>; runs: Reading[] };
 type Series = Run & { report?: Report; index?: number; current?: Reading };
 const names: Record<string, string> = {
-  matrix_alignment: 'Несовместимый размер матрицы', LoadImage: 'Загрузка референса', VAEEncode: 'Кодирование референса',
+  CLIPVisionLoader: 'Загрузка CLIP Vision', IPAdapterModelLoader: 'Загрузка IP-Adapter',
+  IPAdapterAdvanced: 'Обработка лица', matrix_alignment: 'Несовместимый размер матрицы', LoadImage: 'Загрузка референса', VAEEncode: 'Кодирование референса',
   VAEDecodeTiled: 'Декодирование VAE по частям', ModelComputeDtype: 'Выбор точности',
   CheckpointLoaderSimple: 'Загрузчик checkpoint', UNETLoader: 'Загрузчик модели', CLIPLoader: 'Загрузчик энкодера',
   CLIPSetLastLayer: 'Слой CLIP', VAELoader: 'Загрузчик VAE', CLIPTextEncode: 'Обработка текста',
@@ -81,6 +82,7 @@ export function RunStats({ data: d, expanded = false }: { data: Reading; expande
     {m.critical_first && <small>Критический минимум при первом замере ниже резерва. Остановка без задержки.</small>}
     {(m.peak_encode != null || m.peak_sample != null || m.peak_decode != null) &&
       <small>Пики VRAM по системе · текст {size(m.peak_encode)} · сэмплирование {size(m.peak_sample)} · VAE {size(m.peak_decode)}</small>}
+    {m.peak_face != null && <small>Пик VRAM по системе при обработке лица · {size(m.peak_face)}</small>}
     {m.graph_ms != null && <small>Запуск движка {sec(m.engine_ms)} · граф {sec(m.graph_ms)} · выгрузка {sec(m.release_ms)}</small>}
     {m.queue_ms != null && <small>Ожидание в очереди {sec(m.queue_ms)}</small>}
     {m.switch_ms != null && <small>Подготовка к смене движка {sec(m.switch_ms)}</small>}

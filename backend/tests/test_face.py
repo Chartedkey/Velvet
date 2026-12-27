@@ -154,3 +154,13 @@ def test_bad_detail(patch):
         ImageTest(binding=binding, params={}, reference=sample(), detail={"prompt":"test", **patch})
     with pytest.raises(ValidationError):
         ImageTest(binding=binding, params={}, detail={"prompt":"test"})
+
+
+def test_isolated_detector_on_demo_art():
+    import asyncio
+
+    from velvet.ai_lab.face_search import locate
+
+    path = Path(__file__).resolve().parents[2] / "frontend/public/portrait.webp"
+    crop = asyncio.run(locate(path.read_bytes(), asyncio.Event()))
+    assert 300 < crop.side < 420

@@ -7,7 +7,7 @@ import type { Config } from './imageLab';
 
 type Point = [number, number | null, number, number | null, number | null, string];
 export type Reading = {
-  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'scene_ms'|'detail_ms'|'peak_scene_vram'|'peak_detail_vram'|'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_face'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
+  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'detect_ms'|'scene_ms'|'detail_ms'|'peak_scene_vram'|'peak_detail_vram'|'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_face'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
   trace?: Point[]; stages?: [number, string][]; node?: string; steps?: number[]; interval_ms?: number;
   warning?: {free: number; elapsed_ms: number}; memory_mode?: string;
   protection?: {reserve: number; seconds: number; mode: string};
@@ -63,6 +63,7 @@ function Chart({ data, col, label, max, threshold }: {
 
 export function RunStats({ data: d, expanded = false }: { data: Reading; expanded?: boolean }) {
   const m = d.metrics;
+  const detecting = d.phase === 'detecting';
   const live = d.status === 'running';
   const limit = d.protection?.reserve;
   const trace = d.trace || [];
@@ -77,7 +78,8 @@ export function RunStats({ data: d, expanded = false }: { data: Reading; expande
     {d.protection && <b>{live && d.phase !== 'rendering' ? names[d.phase || ''] :
       (live ? 'Узел · ' : 'Последний узел · ') + (names[d.node || ''] || 'этап не определён')}
       {d.steps && ' · ' + d.steps.join(' / ')}</b>}
-    {live && last && <small>{sec(last[0])} · VRAM {size(last[1] ?? undefined)} · RAM {size(last[2])} · GPU {last[4] ?? '—'} °C</small>}
+    {detecting && <small>Поиск на CPU · до 15 с. Можно остановить поиск и выбрать лицо вручную на сохранённой сцене.</small>}
+    {live && !detecting && last && <small>{sec(last[0])} · VRAM {size(last[1] ?? undefined)} · RAM {size(last[2])} · GPU {last[4] ?? '—'} °C</small>}
     {m.min_free != null && <small>Минимум свободной VRAM {m.min_free} МиБ
       {m.low_ms != null && (m.low_ms === 0 ? ' · одиночный замер ниже резерва' : ' · дольше всего ниже резерва ' + sec(m.low_ms))}</small>}
     {m.critical_first && <small>Критический минимум при первом замере ниже резерва. Остановка без задержки.</small>}
@@ -85,6 +87,7 @@ export function RunStats({ data: d, expanded = false }: { data: Reading; expande
       <small>Пики VRAM по системе · текст {size(m.peak_encode)} · сэмплирование {size(m.peak_sample)} · VAE {size(m.peak_decode)}</small>}
     {m.peak_face != null && <small>Пик VRAM по системе при обработке лица · {size(m.peak_face)}</small>}
     {m.scene_ms != null && <small>Граф сцены · {sec(m.scene_ms)} · пик VRAM {size(m.peak_scene_vram)}</small>}
+    {m.detect_ms != null && <small>Поиск лица на CPU · {sec(m.detect_ms)}</small>}
     {m.detail_ms != null && <small>Граф лица · {sec(m.detail_ms)} · пик VRAM {size(m.peak_detail_vram)}</small>}
     {m.graph_ms != null && <small>Запуск движка {sec(m.engine_ms)} · граф {sec(m.graph_ms)} · выгрузка {sec(m.release_ms)}</small>}
     {m.queue_ms != null && <small>Ожидание в очереди {sec(m.queue_ms)}</small>}

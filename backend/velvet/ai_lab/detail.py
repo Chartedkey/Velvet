@@ -26,9 +26,9 @@ class Detail(StrictModel):
     scene: Scene | None = None
 
 
-def read_scene(data, expected=None):
+def read_scene(data, expected=None, *, encoded=True):
     try:
-        if expected is None:
+        if expected is None and encoded:
             data = base64.b64decode(data, validate=True)
             if len(data) > LIMIT:
                 raise ValueError
@@ -109,9 +109,11 @@ def encode(image):
     return buf.getvalue()
 
 
-def prepare(data, settings, expected=None):
+def prepare(data, settings, expected=None, *, detected=None):
     scene = read_scene(data, expected)
-    crop = settings.scene.crop if settings.scene else detect(scene)
+    crop = settings.scene.crop if settings.scene else detected
+    if crop is None:
+        raise EngineError("Выберите лицо на сохранённой сцене.")
     x, y, side = crop.x, crop.y, crop.side
     if x + side > scene.width or y + side > scene.height:
         raise EngineError("Выделите лицо внутри готовой сцены.")

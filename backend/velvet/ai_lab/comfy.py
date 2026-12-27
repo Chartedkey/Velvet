@@ -17,7 +17,7 @@ from ..engine_archive import check_space
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, EngineError, managed_dir
-from . import detail, face
+from . import detail, face, face_search
 from .detail import Detail
 from .config import StrictModel
 from .diagnostics import execution_error
@@ -380,11 +380,20 @@ class ImageRun:
                 job["image"] = key + ".png"
                 return
             job["original"] = key
+            job.pop("steps", None)
+            job.pop("node", None)
+            job.pop("pass_name", None)
             job["phase"] = "detecting"
             self.rm.state = "running"
-            if self.cancel.is_set():
+            start = time.monotonic()
+            try:
+                crop = await face_search.locate(data, self.cancel)
+            finally:
+                self.elapsed("detect_ms", start)
+            if self.cancel.is_set() or crop is None:
                 return
-            patch = await asyncio.to_thread(detail.prepare, data, settings, size)
+            job["phase"] = "preparing_patch"
+            patch = await asyncio.to_thread(detail.prepare, data, settings, size, detected=crop)
             job["detected_crop"] = patch.crop.model_dump()
             await asyncio.to_thread(prepare_disk, storage, job["id"])
         if self.cancel.is_set():

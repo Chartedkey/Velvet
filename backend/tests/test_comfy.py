@@ -5,6 +5,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -403,7 +404,7 @@ def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
         scene = detail.encode(Image.new("RGB", (320, 160), "blue"))
         body["detail"]["scene"] = {"data":base64.b64encode(scene).decode(), "crop":crop.model_dump()}
     elif mode != "miss":
-        monkeypatch.setattr(detail, "detect", lambda _: crop)
+        monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=crop))
     lab.action = mode
     result = finish(lab, submit(lab, body))
     assert not list((tmp_path / "Tests/ComfyInput").iterdir())
@@ -450,7 +451,7 @@ def test_invalid_scene_cannot_start_comfy(lab, monkeypatch):
 
 def test_cancel_only_detail_keeps_scene(lab, monkeypatch, tmp_path):
     body = detail_request(lab, monkeypatch)
-    monkeypatch.setattr(detail, "detect", lambda _: Crop(x=50, y=50, side=80))
+    monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=Crop(x=50, y=50, side=80)))
     lab.action = "cancel_detail"
     lab.second_started = Event()
     job = submit(lab, body)
@@ -463,3 +464,52 @@ def test_cancel_only_detail_keeps_scene(lab, monkeypatch, tmp_path):
                           "/api/jobs/" + lab.graphs[1]["prompt_id"] + "/cancel", "/free"]
     assert lab.rm.pending_image is None and lab.rm.state == "idle"
     assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_stalled_detector_keeps_scene_and_releases_queue(lab, monkeypatch, tmp_path, cancel):
+    import sys
+
+    body = detail_request(lab, monkeypatch)
+    started = Event()
+
+    def sleeper():
+        started.set()
+        return [sys.executable, "-c", "import time; time.sleep(60)"]
+
+    monkeypatch.setattr(comfy.face_search, "command", sleeper)
+    monkeypatch.setattr(comfy.face_search, "TIMEOUT", 5 if cancel else 0.3)
+    job = submit(lab, body)
+    assert started.wait(10)
+    if cancel:
+        current = lab.client.get(job).json()
+        assert current["phase"] == "detecting" and "steps" not in current and "node" not in current
+        assert lab.client.post(job + "/cancel").is_success
+    result = finish(lab, job)
+    assert result["status"] == ("cancelled" if cancel else "failed")
+    if not cancel:
+        assert "вручную" in result["error"]
+    assert result["report"]["runs"][0]["metrics"]["detect_ms"] < 5000
+    assert lab.client.get(URL + "/" + result["original"]).status_code == 200
+    assert lab.events == ["/prompt", "view", "/free"] and lab.rm.state == "idle"
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+    body["detail"]["scene"] = {"data":body["reference"]["data"],"crop":{"x":10,"y":0,"side":100}}
+    assert finish(lab, submit(lab, body))["status"] == "completed"
+
+
+def test_terminal_state_during_event_delivery():
+    from builtins import anext
+    import asyncio
+
+    from velvet.jobs import Jobs
+
+    async def consume():
+        jobs = Jobs(None)
+        job = jobs.tests["case"] = {"status": "running", "phase": "detecting"}
+        stream = jobs.test_events("case")
+        assert "detecting" in await anext(stream)
+        job.update(status="cancelled", phase="cancelled")
+        assert "cancelled" in await anext(stream)
+        assert await anext(stream, None) is None
+
+    asyncio.run(consume())

@@ -109,11 +109,13 @@ class Jobs:
         previous = None
         while key in self.tests:
             job = self.tests[key]
+            # Sending a frame yields to the job. Stop only after sending its terminal snapshot.
+            terminal = job["status"] not in ACTIVE
             data = json.dumps(job, ensure_ascii=False)
             if data != previous:
                 yield f"data: {data}\n\n"
                 previous = data
-            if job["status"] not in ACTIVE:
+            if terminal:
                 return
             await asyncio.sleep(0.08)
 

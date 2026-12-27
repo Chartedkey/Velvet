@@ -17,6 +17,7 @@ from ..engine_archive import check_space
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, EngineError, managed_dir
+from . import face
 from .config import StrictModel
 from .diagnostics import execution_error
 from .reference import Reference, normalize, temporary_input
@@ -164,10 +165,13 @@ class ImageRun:
         self.terminal = False
         self.cancel_sent = False
         self.baseline = 0
+        self.face_mode = bool(body.reference and body.reference.mode == "face")
         self.conserve = body.allow_ram and body.binding.memory_mode == "conserve"
         job["memory_mode"] = ("conserve" if self.conserve else "balanced") if body.allow_ram else "gpu"
         hint = "Попробуйте уменьшить разрешение или выбрать меньшую модель."
-        if not body.allow_ram:
+        if self.face_mode and not body.allow_ram:
+            hint = "Для IP-Adapter попробуйте «Экономия VRAM · разрешить RAM»."
+        elif not body.allow_ram:
             hint = "Разрешите частичную загрузку в RAM или выберите меньшую модель."
         elif not self.conserve:
             hint = "Попробуйте режим «Экономия VRAM»."
@@ -182,18 +186,25 @@ class ImageRun:
     async def start(self, api):
         self.job["phase"] = "comfy_start"
         manager = self.manager
+        if self.face_mode and not manager.preferences.auto_start and not (
+                manager.owned("comfyui") and manager.comfy_face):
+            raise EngineError("Включите автозапуск ComfyUI для запуска режима «Лицо».")
         if manager.owned("comfyui") and (manager.comfy_ram != self.body.allow_ram
+                                         or manager.comfy_face != self.face_mode
                                          or manager.comfy_conserve != self.conserve):
             self.owner = manager.children["comfyui"]
             await self.verify_owner()
             await vacant(api)
             if not manager.preferences.auto_start:
-                raise EngineError("Для смены режима памяти включите автозапуск ComfyUI.")
+                raise EngineError("Для смены режима включите автозапуск ComfyUI.")
             await asyncio.to_thread(manager.stop, "comfyui")
         version = await asyncio.to_thread(manager.start, "comfyui", automatic=True,
-                                          allow_ram=self.body.allow_ram, conserve=self.conserve)
+                                          allow_ram=self.body.allow_ram, conserve=self.conserve,
+                                          face_mode=self.face_mode)
         self.owner = manager.children.get("comfyui")
         await self.verify_owner()
+        if manager.comfy_face != self.face_mode:
+            raise EngineError("Не удалось подтвердить режим ComfyUI. Перезапустите движок через Velvet.")
         numbers = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
         if not numbers or tuple(map(int, numbers.groups())) < (0, 47, 0):
             raise EngineError("Для адресной отмены тестов нужен ComfyUI 0.47.0 или новее.")
@@ -346,6 +357,11 @@ class ImageRun:
         size = tuple(node["inputs"][field] for node, field in dimensions)
         await asyncio.to_thread(prepare_disk, self.manager.storage, job["id"])
         reference = await asyncio.to_thread(normalize, body.reference, size) if body.reference else None
+        extra = {}
+        if self.face_mode:
+            job["phase"] = "face_check"
+            await asyncio.to_thread(face.sources, self.manager.storage)
+            extra = await asyncio.to_thread(face.verify_weights, self.manager.storage)
         if self.cancel.is_set():
             return
         async with client() as api:
@@ -357,7 +373,10 @@ class ImageRun:
             job["phase"] = "checking"
             catalog = await asyncio.to_thread(comfy_catalog, self.manager.storage, True)
             sizes = verify_components(body.binding, catalog)
-            needed, ram = budget(sizes, *size, body.allow_ram)
+            needed, ram = budget({**sizes, **extra}, *size, body.allow_ram)
+            if self.face_mode and body.allow_ram:
+                # The adapter's attention tensors remain resident during sampling.
+                needed += (extra[face.ADAPTER] + MIB - 1) // MIB
             if body.bf16:
                 ram += (sizes["diffusion_model"] + MIB - 1) // MIB
             job["metrics"]["estimated_mib"] = needed
@@ -371,7 +390,11 @@ class ImageRun:
                 configure_run(graph, body, filename)
                 nodes = {}
                 for kind in sorted({node["class_type"] for node in graph.values()}):
+                    if self.cancel.is_set():
+                        return
                     nodes.update(await request(api, "/object_info/" + kind))
+                    if kind.startswith("IPAdapter") and kind not in nodes:
+                        raise EngineError("ComfyUI не загрузил IP-Adapter Plus. Проверьте совместимость расширения.")
                 check_nodes(graph, nodes)
                 data = await self.submit(api, graph, profile.output)
             if data and not self.cancel.is_set():

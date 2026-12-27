@@ -444,6 +444,7 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   const name = 'example.safetensors';
   let models = {};
   const submissions: { params: { positive: string; seed: number }; allow_ram: boolean }[] = [];
+  let faceReady = false;
   const common = { width: 832, height: 1216, steps: 26, sampler: 'euler', scheduler: 'simple', seed: 0 };
   const split = { diffusion_model: 'Diffusion_Models', text_encoder: 'Text_Encoders', vae: 'VAE' };
   const bounds = { min: 1, max: 10000, type: 'int', step: 1 };
@@ -463,6 +464,8 @@ test('image lab imports reusable file bindings and shows a local test preview', 
       return route.fulfill({ json: { id: 'preview' } });
     }
     return route.fulfill({ json: {
+      face_files: ['ComfyUI_IPAdapter_plus-' + 'e'.repeat(40) + '.zip', 'ip-adapter-plus_sdxl_vit-h.safetensors',
+        'model.safetensors'].map(name => ({name, ok:faceReady, url:'https://example.test/fixture'})),
       models, groups: ['Checkpoints', ...Object.values(split)].map(directory =>
         ({ directory, files: [{ name, bytes: 1073741824 }] })),
       profiles: {
@@ -578,6 +581,30 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await expect.poll(() => submissions.length).toBe(3);
   expect(submissions[2]).toMatchObject({tiled_vae:true, reference:{strength:60}, params:{seed:76}});
   await expect(image.getByText(/Референс 60/)).toBeVisible();
+  await image.getByRole('button', {name:'Лицо', exact:true}).click();
+  await expect(image.getByText(/Нужны компоненты/)).toBeVisible();
+  await expect(image.getByText('Создать изображение')).toBeDisabled();
+  await image.getByLabel('Размер рамки').fill('240');
+  await image.getByLabel('Влияние лица').fill('70');
+  const stage = image.getByRole('group',{name:/Область лица/});
+  await stage.click({position:{x:12,y:12}});
+  await stage.press('Shift+ArrowRight');
+  await stage.press('Shift+ArrowDown');
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({width:1440,height:900});
+  faceReady = true;
+  await image.getByRole('button',{name:'Проверить файлы',exact:true}).click();
+  await expect(image.getByText(/Компоненты найдены/)).toBeVisible();
+  await image.getByRole('button', {name:'Весь кадр',exact:true}).click();
+  await expect(image.getByLabel('Влияние референса')).toHaveValue('60');
+  await image.getByRole('button',{name:'Лицо',exact:true}).click();
+  await expect(image.getByLabel('Влияние лица')).toHaveValue('70');
+  await image.getByText('Создать изображение').click();
+  await expect.poll(() => submissions.length).toBe(4);
+  expect(submissions[3]).toMatchObject({reference:{mode:'face', strength:70, crop:{x:1,y:1,side:240}},
+    params:{seed:76, positive:'A green forest at dawn.'}});
+  await expect(image.getByText(/Лицо · IP-Adapter 70/)).toBeVisible();
   await image.getByRole('button',{name:'Убрать',exact:true}).click();
   await expect(image.getByAltText('Кадрирование референса')).toHaveCount(0);
   await image.getByText('Взять последний результат').click();

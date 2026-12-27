@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Images, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
 import type { Reading, Report } from './performance';
-import { ReferenceInput, type Reference } from './reference';
+import type { FaceFile } from './faceCrop';
+import { ReferenceInput, strength, type Reference } from './reference';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
 import { API, request } from './api';
@@ -12,7 +13,7 @@ type Model = { display_name?: string; memory_mode?: string; prompt_style?: strin
 type Models = Record<string, Model>;
 type Profile = { label: string; style: string; defaults: Values; slots: Record<string, string> };
 export type Config = {
-  models: Models; profiles: Record<string, Profile>;
+  face_files?: FaceFile[]; models: Models; profiles: Record<string, Profile>;
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
   groups: { directory: string; files: { name: string; bytes: number | null }[] }[];
 };
@@ -22,7 +23,7 @@ const labels: Record<string, string> = { checkpoint: 'Checkpoint', diffusion_mod
   text_encoder: 'Текстовый энкодер', vae: 'VAE', width: 'Ширина', height: 'Высота', steps: 'Шаги', cfg: 'CFG',
   seed: 'Seed', sampler: 'Сэмплер', scheduler: 'Планировщик', clip_skip: 'Слой CLIP' };
 const stages: Record<string, string> = { queued: 'Ожидание в очереди', starting: 'Подготовка', comfy_start: 'Запуск ComfyUI',
-  checking: 'Проверка компонентов и памяти', rendering: 'Генерация', saving: 'Получение PNG',
+  face_check: 'Проверка файлов IP-Adapter и CLIP Vision', checking: 'Проверка компонентов и памяти', rendering: 'Генерация', saving: 'Получение PNG',
   releasing: 'Освобождение памяти', cancelled: 'Тест остановлен', failed: 'Тест не завершён', completed: 'Изображение готово' };
 const endpoint = '/lab/images';
 const gib = (n?: number) => n == null ? '—' : (n / 1024).toFixed(1) + ' ГиБ';
@@ -91,6 +92,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
     const options = data.groups.find(g => g.directory === folder)?.files.filter(f => f.bytes && /\.safetensors$/i.test(f.name)) || [];
     return { key, options, file: options.find(f => f.name === files[key]) };
   });
+  const faceFiles = config.face_files ?? [];
+  const faceMode = reference?.mode === 'face';
+  const faceReady = !faceMode || (faceFiles.length === 3 && faceFiles.every(file => file.ok));
   const ready = selected.every(row => row.file);
   const bytes = selected.reduce((n, row) => n + (row.file?.bytes || 0), 0);
   const tags = (style === 'auto' ? profile.style : style) === 'tags';
@@ -123,11 +127,12 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
     const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
     setError(''); setNote(''); setUsedSeed(seed);
     setUsedModel([nameOf(binding), profile?.label, tags ? 'Теги' : 'Связное описание',
-      reference && 'Референс ' + reference.strength + ' %', tiled && 'VAE по частям',
+      reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', tiled && 'VAE по частям',
       allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
     void image.start(endpoint, { binding, allow_ram: memory !== 'gpu',
       ...(reference && profileId === 'illustrious' ? { reference: {
-        data: reference.url.split(',')[1], strength: reference.strength } } : {}),
+        data: reference.url.split(',')[1], mode:reference.mode, strength:strength(reference),
+        ...(faceMode ? {crop:reference.crop} : {}) } } : {}),
       tiled_vae: tiled, cpu_encoder: allowEncoder && cpuEncoder, bf16: allowBf16 && bf16,
       params: { ...params, seed, positive: prompt, ...(hasNegative ? { negative } : {}) } });
   }
@@ -148,7 +153,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
       })}><RefreshCw size={16}/>Обновить файлы</button>
     </div>
     {note && <div className="lab-feedback" role="status">{note}</div>}
-    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (!disabled && helper.ready && ready && !blocked && prompt.trim()) submit(); }}>
+    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (!disabled && helper.ready && ready && faceReady && !blocked && prompt.trim()) submit(); }}>
       <div className="image-left">
         <section className="surface lab-options">
           <h2><Images size={18}/>Сцена</h2>
@@ -169,6 +174,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           {profileId === 'illustrious'
             ? <ReferenceInput value={reference} set={setReference} width={Number(params.width)}
               height={Number(params.height)} resultUrl={result?.image ? API + endpoint + '/' + result.id : undefined}
+              files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
               busy={setBusy} disabled={disabled}/>
             : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>}
           <label>Размещение весов<select value={memory} disabled={disabled} onChange={e => {
@@ -182,6 +188,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5' : '1') + ' ГиБ.'}
             {memory === 'conserve' && ' Динамическое распределение VRAM отключено.'}
             {' '}При смене режима Velvet перезапустит свой ComfyUI. С RAM генерация может замедлиться.</small>
+          {faceMode && memory === 'gpu' && <small className="lab-alert">IP-Adapter и CLIP Vision требуют дополнительной памяти.
+            На 12 ГиБ VRAM рекомендуем «Экономия VRAM · разрешить RAM».</small>}
           <details className="lab-tuning">
             <summary>Память и совместимость · до смены модели</summary>
             <label className="check"><input type="checkbox" checked={tiled} disabled={disabled}
@@ -201,7 +209,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           {active ? <button className="button subtle" type="button" disabled={busy}
             onClick={() => void image.cancel()}>
             <Square size={15}/>Остановить генерацию</button>
-            : <button className="button primary" disabled={!ready || blocked || disabled || !prompt.trim() || !helper.ready}>
+            : <button className="button primary" disabled={!ready || !faceReady || blocked || disabled || !prompt.trim() || !helper.ready}>
               <Sparkles size={16}/>Создать изображение</button>}
         </section>
         <section className="surface image-result">

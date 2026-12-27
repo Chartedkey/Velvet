@@ -579,3 +579,91 @@ def test_missing_face_adapter_prevents_both_passes(lab, monkeypatch):
     assert not lab.graphs
     body["detail"]["adapter"] = "unknown"
     assert lab.client.post(URL, json=body).status_code == 422
+
+
+def write_model(path, shapes):
+    import math
+    header = {"__metadata__": {"note": "private fixture"}}
+    cursor = 0
+    for name, shape in shapes.items():
+        end = cursor + math.prod(shape)
+        header[name] = {"dtype": "U8", "shape": shape, "data_offsets": [cursor, end]}
+        cursor = end
+    data = json.dumps(header).encode()
+    with path.open("wb") as stream:
+        stream.write(len(data).to_bytes(8, "little") + data)
+        stream.truncate(8 + len(data) + cursor)
+
+
+INSPECT = LAB + "/models/inspect"
+
+
+def test_inspect_checkpoint(lab):
+    name = FILES["checkpoints"]
+    path = lab.manager.storage.folder("models") / "Checkpoints" / name
+    body = {"directory": "Checkpoints", "name": name}
+    shapes = {"model.diffusion_model.input_blocks.0.0.weight": [320, 4, 3, 3],
+              "model.diffusion_model.label_emb.0.0.weight": [1280, 2816],
+              "conditioner.embedders.0.transformer.token_embedding.weight": [1],
+              "conditioner.embedders.1.model.token_embedding.weight": [1]}
+    write_model(path, shapes)
+    result = lab.client.post(INSPECT, json=body).json()
+    assert result["profile"] == "illustrious" and not result["ready"]
+    assert [p["found"] for p in result["embedded"]] == [True, True, False]
+    shapes.update({f"first_stage_model.{part}.conv_in.weight": [1] for part in ["decoder", "encoder"]})
+    write_model(path, shapes)
+    lab.free = 650
+    response = lab.client.post(INSPECT, json=body)
+    assert "private fixture" not in response.text
+    result = response.json()
+    assert result["ready"] and not result["confirm"] and result["types"] == ["U8"]
+    assert result["capacity"]["free"] == 650 and "запас мал" in result["capacity"]["advice"]
+    assert not lab.events and not lab.graphs
+
+
+def test_inspect_split(lab):
+    root = lab.manager.storage.folder("models")
+    body = {"directory": "Diffusion_Models", "name": FILES["diffusion_models"]}
+    main = root / body["directory"] / body["name"]
+    write_model(main, {"txtfusion.projector.weight": [1], "first.weight": [1], "blocks.0.attn.wq.weight": [1]})
+    result = lab.client.post(INSPECT, json=body).json()
+    assert result["choices"] == ["krea2", "krea2_turbo"] and not result["profile"] and not result["ready"]
+    assert lab.client.post(INSPECT, json=dict(body, profile="anima")).status_code == 409
+    body["profile"] = "krea2_turbo"
+    encoder, vae = lab.client.post(INSPECT, json=body).json()["parts"]
+    assert encoder["status"] == vae["status"] == "missing"
+    assert encoder["url"].endswith("/text_encoders/qwen3vl_4b_fp8_scaled.safetensors")
+    assert vae["url"].endswith("/vae/qwen_image_vae.safetensors")
+    body["text_encoder"] = FILES["text_encoders"]
+    assert lab.client.post(INSPECT, json=body).json()["parts"][0]["status"] == "invalid"
+    folder = root / vae["directory"] / "nested"
+    folder.mkdir()
+    write_model(folder / vae["expected"], {"conv2.weight": [16, 16, 1, 1, 1], "decoder.middle.0.residual.0.gamma": [1]})
+    text = root / encoder["directory"] / body["text_encoder"]
+    write_model(text, {"bn.running_var": [128], "decoder.conv_in.weight": [1, 32]})
+    result = lab.client.post(INSPECT, json=body).json()
+    assert not result["ready"] and result["parts"][0]["status"] == "mismatch"
+    write_model(text, {"other": [1]})
+    result = lab.client.post(INSPECT, json=body).json()
+    assert result["ready"] and result["confirm"] and result["parts"][1]["status"] == "match"
+    assert result["parts"][1]["selected"] == "nested/" + vae["expected"]
+    assert not lab.events
+
+
+def test_inspect_rejects_bad_files(lab):
+    root = lab.manager.storage.folder("models")
+    body = {"directory": "Checkpoints", "name": FILES["checkpoints"]}
+    path = root / body["directory"] / body["name"]
+    for raw in [b"\xff" * 20, b'{"a":1,"a":2}', b'{"x":{"shape":[],"dtype":"U8","data_offsets":[1,2]}}']:
+        path.write_bytes(len(raw).to_bytes(8, "little") + raw + b"ab")
+        assert lab.client.post(INSPECT, json=body).status_code == 422
+    for name in ("../Text_Encoders/te.safetensors", str(path), "absent.safetensors"):
+        assert lab.client.post(INSPECT, json=dict(body, name=name)).status_code == 409
+    write_model(path, {"any.lora_down.weight": [1]})
+    assert lab.client.post(INSPECT, json=body).status_code == 409
+    write_model(path, {"shared_block_modulation.weight": [1], "layers.0.proj.ffn_up_gate.weight": [1]})
+    assert lab.client.post(INSPECT, json=body).status_code == 409
+    write_model(path, {"unknown": [1]})
+    result = lab.client.post(INSPECT, json=body).json()
+    assert result["confirm"] and not result["profile"] and not result["ready"]
+    assert not lab.events

@@ -190,3 +190,10 @@
 .prompt-preview { background: var(--sidebar); padding: 12px; border-radius: 9px; max-height: 26vh; overflow: auto; }
 .prompt-preview p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: .86rem; }
 .prompt-preview b { display: block; color: var(--accent); margin: 8px 0 2px; font-size: .78rem; }
+.model-wizard { width: min(610px, 94vw); }
+.model-wizard .lab-options { grid-template-columns: minmax(0, 1fr); padding: 20px; }
+.model-wizard small, .model-file { overflow-wrap: anywhere; line-height: 1.5; }
+.model-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; background: #1b1621; border-radius: 12px; border: 1px solid var(--line); padding: 13px; }
+.model-summary strong { font-size: .92rem; }
+.model-ok { color: var(--green); }
+.model-warning { color: #ffce90; }

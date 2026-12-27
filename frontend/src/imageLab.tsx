@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bookmark, Download, FileUp, Images, Library, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
+import { Bookmark, Download, FileUp, Images, Library, Plus, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
 import type { Reading, Report } from './performance';
 import { detailParams, FaceComparison, readScene, type Detail } from './faceDetail';
 import type { Crop, FaceFile } from './faceCrop';
 import { ReferenceInput, strength, type Reference } from './reference';
+import { ModelWizard } from './modelWizard';
 import { PromptLibrary, type PromptText } from './promptLibrary';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
@@ -17,7 +18,7 @@ type Profile = { label: string; style: string; defaults: Values; slots: Record<s
 export type Config = {
   face_files?: FaceFile[]; models: Models; profiles: Record<string, Profile>;
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
-  groups: { directory: string; files: { name: string; bytes: number | null }[] }[];
+  groups: { directory: string; incomplete?: boolean; files: { name: string; bytes: number | null }[] }[];
 };
 type Test = Reading & { original?: string; detected_crop?: Crop; pass_name?: string; report?: Report; id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
   metrics: { total_ms?: number; peak_vram?: number; peak_ram?: number; estimated_mib?: number } };
@@ -37,6 +38,8 @@ const noPrompt = (values: Values) => Object.fromEntries(Object.entries(values)
 export function ImageLab({ visible, blocked, refresh, selectedText, onReading }: {
   selectedText?: string | null; onReading: (r: Reading) => void; visible: boolean; blocked: boolean; refresh: () => void }) {
   const [config, setConfig] = useState<Config>();
+  const [wizard, setWizard] = useState<Config>();
+  const [advanced, setAdvanced] = useState(true);
   const [modelId, setModelId] = useState('');
   const [profileId, setProfileId] = useState('');
   const [files, setFiles] = useState<Record<string, string>>({});
@@ -198,6 +201,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           {Object.entries(data.models).map(([id, model]) => <option key={id} value={id}>{nameOf(model)}</option>)}
         </select>
       </label>
+      <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
+        setWizard(await request<Config>(endpoint));
+      })}><Plus size={16}/>Добавить модель</button>
       <input hidden ref={input} type="file" accept=".json,application/json" onChange={e => {
         const f = e.target.files?.[0]; if (f) importConfig(f); e.target.value = '';
       }} />
@@ -314,6 +320,10 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
         <h2><SlidersHorizontal size={17}/>Компоненты и параметры</h2>
         <label>Название модели<input value={displayName} maxLength={80} disabled={disabled} placeholder="По умолчанию — имя файла"
           onChange={e => setDisplayName(e.target.value)}/></label>
+        <label className="check"><input type="checkbox" checked={advanced} onChange={e => setAdvanced(e.target.checked)}/>Расширенные настройки</label>
+        {!advanced && <small className="model-file">{profile.label} · {files.checkpoint || files.diffusion_model || 'Файл не выбран'}
+          {!ready && ' · Проверьте файлы в расширенных настройках.'}</small>}
+        {advanced && <>
         <label>Профиль графа<select value={profileId} disabled={disabled} onChange={e => select(data, '', e.target.value)}>
           {Object.entries(data.profiles).map(([id, p]) => <option value={id} key={id}>{p.label}</option>)}
         </select></label>
@@ -331,10 +341,12 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             {options.map(f => <option key={f.name} value={f.name}>{f.name}</option>)}
           </select>
         </label>)}
+        </>}
         <small className="muted">{ready ? 'Размер файлов на диске · ' + gib(bytes / 1048576) : 'Выберите все файлы. Сверка с API пройдёт при запуске.'}
-          {profile.slots.checkpoint && ' · Энкодер и VAE встроены'}</small>
+          {profile.slots.checkpoint && ' · Для профиля нужны встроенные энкодеры и VAE'}</small>
         <div className="form-grid">
           {Object.entries(params).map(([key, value]) => {
+            if (!advanced && !['width','height','steps','seed'].includes(key)) return null;
             if (manual && ['width','height'].includes(key)) return null;
             const c = data.constraints[key];
             return <label key={key}>{labels[key]}
@@ -346,6 +358,18 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             </label>;
           })}
         </div>
+        <details className="lab-tuning">
+          <summary>Как влияют настройки</summary>
+          <small><b>Ширина и высота.</b> Пропорции задают форму кадра. Больше пикселей обычно требуют больше времени и видеопамяти.</small>
+          <small><b>Шаги.</b> Число уточнений изображения. Дополнительные шаги замедляют генерацию и не всегда улучшают детали.</small>
+          <small><b>Seed.</b> Задаёт начальный шум. Для сравнения закрепите число и меняйте по одному параметру. Пустое поле даёт случайный вариант.</small>
+          <small><b>Профиль графа.</b> Определяет способ загрузки модели и набор компонентов. Checkpoint может содержать всё сразу. Для раздельных моделей нужны энкодер текста и VAE, который превращает результат в картинку.</small>
+          <small><b>Формат промта.</b> Помощник подготовит теги или связный текст. Уже введённый промт останется прежним.</small>
+          <small><b>CFG.</b> Усиливает влияние описания. Слишком высокое значение может исказить цвета и контуры. В некоторых профилях фиксировано.</small>
+          <small><b>Слой CLIP.</b> Определяет, с какого слоя энкодера берётся представление текста. Для CLIP skip 2 выберите −2, если профиль поддерживает этот параметр.</small>
+          <small><b>Сэмплер и планировщик.</b> Первый задаёт способ удаления шума, второй распределяет уровни шума по шагам. Оба меняют детали даже при одинаковом Seed.</small>
+          <small><b>Размещение весов.</b> Перенос части модели в RAM освобождает VRAM и может замедлить генерацию. Низкая точность весов часто уменьшает размер файла. Пиковое потребление зависит и от вычислений.</small>
+        </details>
         <button type="button" className="button subtle" disabled={!ready || disabled} onClick={() => {
           const id = modelId || 'model_' + crypto.randomUUID();
           void perform(() => save({ ...data.models, [id]: binding }, id));
@@ -353,6 +377,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
         <small className="muted">Сохраняются название, формат, размещение весов и параметры. Тексты промтов и случайный Seed не записываются.</small>
       </section>
     </form>
+    {wizard && <ModelWizard initial={wizard} close={() => setWizard(undefined)} apply={(updated, key, components, conserve) => {
+      setConfig(updated); select(updated, '', key); setFiles(components);
+      setMemory(conserve ? 'conserve' : 'gpu'); setAdvanced(false); setWizard(undefined);
+      setNote('Новая конфигурация готова к проверке. Чтобы добавить её в «Мои модели», нажмите «Сохранить настройки модели».');
+    }}/>}
     {library && <PromptLibrary draft={library === 'browse' ? undefined : library} hasNegative={hasNegative}
       apply={applyPrompt} close={message => {setLibrary(undefined); if (message) setNote(message);}}/>}
   </div>;

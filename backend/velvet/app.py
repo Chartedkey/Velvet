@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from .ai_lab import image_graphs, prompts
+from .ai_lab import image_graphs, model_inspector, prompts
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
@@ -652,6 +652,17 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @app.delete(prefix + "/lab/prompts/{key}")
     def delete_prompt(key: str):
         return prompt_library(delete=key)
+
+    @app.post(prefix + "/lab/models/inspect")
+    def inspect_image_model(body: model_inspector.Selection):
+        manager = image_manager()
+        try:
+            sample = app.state.jobs.resources.monitor.snapshot()
+            return model_inspector.inspect(manager.storage, body, sample, manager.preferences.protection.limit)
+        except EngineError as error:
+            fail("model_header", str(error), 409)
+        except (ValueError, OSError, RuntimeError):
+            fail("model_header", "Не удалось проверить заголовок Safetensors. Проверьте формат и полноту файла.", 422)
 
     @app.get(prefix + "/lab/images")
     def image_settings():

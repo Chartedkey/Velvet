@@ -17,7 +17,7 @@ from ..engine_archive import check_space
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, EngineError, managed_dir
-from . import detail, face
+from . import detail, face, face_search
 from .detail import Detail
 from .config import StrictModel
 from .diagnostics import execution_error
@@ -380,11 +380,20 @@ class ImageRun:
                 job["image"] = key + ".png"
                 return
             job["original"] = key
+            job.pop("steps", None)
+            job.pop("node", None)
+            job.pop("pass_name", None)
             job["phase"] = "detecting"
             self.rm.state = "running"
-            if self.cancel.is_set():
+            start = time.monotonic()
+            try:
+                crop = await face_search.locate(data, self.cancel)
+            finally:
+                self.elapsed("detect_ms", start)
+            if self.cancel.is_set() or crop is None:
                 return
-            patch = await asyncio.to_thread(detail.prepare, data, settings, size)
+            job["phase"] = "preparing_patch"
+            patch = await asyncio.to_thread(detail.prepare, data, settings, size, detected=crop)
             job["detected_crop"] = patch.crop.model_dump()
             await asyncio.to_thread(prepare_disk, storage, job["id"])
         if self.cancel.is_set():
@@ -416,7 +425,11 @@ class ImageRun:
         if self.face_mode:
             job["phase"] = "face_check"
             await asyncio.to_thread(face.sources, self.manager.storage)
-            extra = await asyncio.to_thread(face.verify_weights, self.manager.storage)
+            adapter = body.detail.adapter_file if patch else face.ADAPTER
+            # Verify the optional second adapter before spending time on the first pass.
+            if not patch and body.detail and body.detail.adapter_file != adapter:
+                await asyncio.to_thread(face.verify_weights, self.manager.storage, body.detail.adapter_file)
+            extra = await asyncio.to_thread(face.verify_weights, self.manager.storage, adapter)
         if self.cancel.is_set():
             return None, size
         async with client() as api:
@@ -431,7 +444,7 @@ class ImageRun:
             needed, ram = budget({**sizes, **extra}, *size, body.allow_ram)
             if self.face_mode and body.allow_ram:
                 # The adapter's attention tensors remain resident during sampling.
-                needed += (extra[face.ADAPTER] + MIB - 1) // MIB
+                needed += (extra[adapter] + MIB - 1) // MIB
             if body.bf16:
                 ram += (sizes["diffusion_model"] + MIB - 1) // MIB
             job["metrics"]["estimated_mib"] = max(needed, job["metrics"].get("estimated_mib", 0))

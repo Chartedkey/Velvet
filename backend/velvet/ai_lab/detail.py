@@ -9,6 +9,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pydantic import Field
 
 from ..engines import EngineError
+from . import face
 from .config import StrictModel
 from .reference import LIMIT, Crop
 
@@ -19,16 +20,22 @@ class Scene(StrictModel):
 
 
 class Detail(StrictModel):
+    adapter: Literal["plus", "plus_face"] = "plus"
     strength: int = Field(default=80, ge=5, le=95, strict=True)
     denoise: int = Field(default=40, ge=10, le=80, strict=True)
     resolution: Literal[512, 768, 1024] = 768
     prompt: str = Field(min_length=1, max_length=4096, repr=False)
+    negative: str | None = Field(default=None, max_length=4096, repr=False)
     scene: Scene | None = None
 
+    @property
+    def adapter_file(self):
+        return face.PLUS_FACE if self.adapter == "plus_face" else face.ADAPTER
 
-def read_scene(data, expected=None):
+
+def read_scene(data, expected=None, *, encoded=True):
     try:
-        if expected is None:
+        if expected is None and encoded:
             data = base64.b64decode(data, validate=True)
             if len(data) > LIMIT:
                 raise ValueError
@@ -109,9 +116,11 @@ def encode(image):
     return buf.getvalue()
 
 
-def prepare(data, settings, expected=None):
+def prepare(data, settings, expected=None, *, detected=None):
     scene = read_scene(data, expected)
-    crop = settings.scene.crop if settings.scene else detect(scene)
+    crop = settings.scene.crop if settings.scene else detected
+    if crop is None:
+        raise EngineError("Выберите лицо на сохранённой сцене.")
     x, y, side = crop.x, crop.y, crop.side
     if x + side > scene.width or y + side > scene.height:
         raise EngineError("Выделите лицо внутри готовой сцены.")
@@ -131,6 +140,9 @@ def prepare(data, settings, expected=None):
 
 def configure(graph, settings, filename):
     graph["4"]["inputs"]["text"] = settings.prompt
+    if settings.negative is not None:
+        graph["5"]["inputs"]["text"] = settings.negative
+    graph["11"]["inputs"]["ipadapter_file"] = settings.adapter_file
     graph["13"]["inputs"]["weight"] = settings.strength / 100
     graph["14"] = {"class_type": "LoadImage", "inputs": {"image": filename}}
     graph["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["14", 0], "vae": ["1", 2]}}

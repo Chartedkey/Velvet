@@ -180,3 +180,13 @@
 .face-comparison .face-preview { width: min(100%, 220px); margin: 0 auto 6px; }
 .face-comparison > div { text-align: center; }
 .face-comparison img { max-height: none; border-radius: 0; margin: 0; }
+
+.prompt-library { width: min(580px, 94vw); max-height: 88vh; padding: 0; color: inherit; }
+.prompt-library::backdrop { background: #09070dbd; }
+.prompt-library header { display: flex; justify-content: space-between; align-items: center; }
+.prompt-library form, .prompt-library article { display: grid; min-width: 0; gap: 12px; }
+.prompt-library article { padding-top: 12px; border-top: 1px solid var(--line); }
+.prompt-library strong { overflow-wrap: anywhere; flex: 1; }
+.prompt-preview { background: var(--sidebar); padding: 12px; border-radius: 9px; max-height: 26vh; overflow: auto; }
+.prompt-preview p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: .86rem; }
+.prompt-preview b { display: block; color: var(--accent); margin: 8px 0 2px; font-size: .78rem; }

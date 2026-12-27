@@ -5,6 +5,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -42,7 +43,7 @@ NODE_TYPES = {
     "VAEDecodeTiled": ({"samples": "LATENT", "vae": "VAE", "tile_size": "INT", "overlap": "INT",
                        "temporal_size": "INT", "temporal_overlap": "INT"}, ["IMAGE"]),
     "SetLatentNoiseMask": ({"samples": "LATENT", "mask": "MASK"}, ["LATENT"]),
-    "IPAdapterModelLoader": ({"ipadapter_file": [face.ADAPTER]}, ["IPADAPTER"]),
+    "IPAdapterModelLoader": ({"ipadapter_file": [face.ADAPTER, face.PLUS_FACE]}, ["IPADAPTER"]),
     "CLIPVisionLoader": ({"clip_name": [face.VISION]}, ["CLIP_VISION"]),
     "IPAdapterAdvanced": ({"model": "MODEL", "clip_vision": "CLIP_VISION", "ipadapter": "IPADAPTER",
                            "image": "IMAGE", "weight": "FLOAT", "weight_type": ["linear"],
@@ -369,7 +370,7 @@ def test_face_no_silent_fallback(lab, tmp_path, monkeypatch):
     assert result["status"] == "failed" and "IP-Adapter" in result["error"]
     assert not lab.body and lab.manager.owned("comfyui")
     monkeypatch.setattr(face, "sources", lambda _: {})
-    monkeypatch.setattr(face, "verify_weights", lambda _: {name: size for name, (size, _) in face.WEIGHTS.items()})
+    monkeypatch.setattr(face, "verify_weights", lambda _, adapter: {adapter: face.WEIGHTS[adapter][0], face.VISION: face.WEIGHTS[face.VISION][0]})
     lab.manager.comfy_face = True
     lab.action = "missing_adapter"
     result = finish(lab, submit(lab, request))
@@ -387,7 +388,7 @@ def test_face_no_silent_fallback(lab, tmp_path, monkeypatch):
 
 def detail_request(lab, monkeypatch):
     monkeypatch.setattr(face, "sources", lambda _: {})
-    monkeypatch.setattr(face, "verify_weights", lambda _: {name: size for name, (size, _) in face.WEIGHTS.items()})
+    monkeypatch.setattr(face, "verify_weights", lambda _, adapter: {adapter: face.WEIGHTS[adapter][0], face.VISION: face.WEIGHTS[face.VISION][0]})
     lab.manager.comfy_face = True
     photo = detail.encode(Image.new("RGB", (192, 192), "green"))
     return {**payload("illustrious"), "reference": {"strength":25, "mode":"face",
@@ -399,11 +400,15 @@ def detail_request(lab, monkeypatch):
 def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
     body = detail_request(lab, monkeypatch)
     crop = Crop(x=50, y=50, side=80)
+    body["params"]["negative"] = "scene exclusions"
+    if mode == "auto":
+        body["detail"]["negative"] = "face exclusions"
+        body["detail"]["adapter"] = "plus_face"
     if mode == "manual":
         scene = detail.encode(Image.new("RGB", (320, 160), "blue"))
         body["detail"]["scene"] = {"data":base64.b64encode(scene).decode(), "crop":crop.model_dump()}
     elif mode != "miss":
-        monkeypatch.setattr(detail, "detect", lambda _: crop)
+        monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=crop))
     lab.action = mode
     result = finish(lab, submit(lab, body))
     assert not list((tmp_path / "Tests/ComfyInput").iterdir())
@@ -415,12 +420,14 @@ def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
     assert lab.events == expected
     assert lab.rm.pending_image is None and lab.rm.state == "idle"
     report = json.dumps(result["report"])
-    assert all(value not in report for value in ("local test prompt", "crop", "fixture", body["reference"]["data"]))
+    assert all(value not in report for value in ("local test prompt", "exclusions", "crop", "fixture", body["reference"]["data"]))
     if mode != "manual":
         original = lab.client.get(URL + "/" + result["original"])
         assert original.status_code == 200 and result["original"] != result["id"]
         assert Image.open(io.BytesIO(original.content)).getpixel((90, 90)) == (0, 0, 0)
         first = lab.graphs[0]["prompt"]
+        assert first["11"]["inputs"]["ipadapter_file"] == face.ADAPTER
+        assert first["5"]["inputs"]["text"] == "scene exclusions"
         assert first["4"]["inputs"]["text"] == TEXT and first["13"]["inputs"]["weight"] == .25
     if mode in ("miss", "fail_detail"):
         assert result["status"] == "failed" and "image" not in result
@@ -430,6 +437,9 @@ def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
     assert result["status"] == "completed", result
     assert len({g["prompt_id"] for g in lab.graphs}) == len(lab.graphs)
     graph = lab.body["prompt"]
+    assert graph["11"]["inputs"]["ipadapter_file"] == (face.PLUS_FACE if mode == "auto" else face.ADAPTER)
+    assert result["report"]["parameters"]["detail_adapter"] == ("plus_face" if mode == "auto" else "plus")
+    assert graph["5"]["inputs"]["text"] == ("face exclusions" if mode == "auto" else "scene exclusions")
     assert graph["13"]["inputs"]["weight"] == .8 and graph["4"]["inputs"]["text"] == "local test prompt"
     assert graph["7"]["inputs"]["latent_image"] == ["15", 0] and graph["7"]["inputs"]["denoise"] == .4
     assert graph["15"]["inputs"]["mask"] == ["14", 1]
@@ -450,7 +460,7 @@ def test_invalid_scene_cannot_start_comfy(lab, monkeypatch):
 
 def test_cancel_only_detail_keeps_scene(lab, monkeypatch, tmp_path):
     body = detail_request(lab, monkeypatch)
-    monkeypatch.setattr(detail, "detect", lambda _: Crop(x=50, y=50, side=80))
+    monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=Crop(x=50, y=50, side=80)))
     lab.action = "cancel_detail"
     lab.second_started = Event()
     job = submit(lab, body)
@@ -463,3 +473,109 @@ def test_cancel_only_detail_keeps_scene(lab, monkeypatch, tmp_path):
                           "/api/jobs/" + lab.graphs[1]["prompt_id"] + "/cancel", "/free"]
     assert lab.rm.pending_image is None and lab.rm.state == "idle"
     assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_stalled_detector_keeps_scene_and_releases_queue(lab, monkeypatch, tmp_path, cancel):
+    import sys
+
+    body = detail_request(lab, monkeypatch)
+    started = Event()
+
+    def sleeper():
+        started.set()
+        return [sys.executable, "-c", "import time; time.sleep(60)"]
+
+    monkeypatch.setattr(comfy.face_search, "command", sleeper)
+    monkeypatch.setattr(comfy.face_search, "TIMEOUT", 5 if cancel else 0.3)
+    job = submit(lab, body)
+    assert started.wait(10)
+    if cancel:
+        current = lab.client.get(job).json()
+        assert current["phase"] == "detecting" and "steps" not in current and "node" not in current
+        assert lab.client.post(job + "/cancel").is_success
+    result = finish(lab, job)
+    assert result["status"] == ("cancelled" if cancel else "failed")
+    if not cancel:
+        assert "вручную" in result["error"]
+    assert result["report"]["runs"][0]["metrics"]["detect_ms"] < 5000
+    assert lab.client.get(URL + "/" + result["original"]).status_code == 200
+    assert lab.events == ["/prompt", "view", "/free"] and lab.rm.state == "idle"
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+    body["detail"]["scene"] = {"data":body["reference"]["data"],"crop":{"x":10,"y":0,"side":100}}
+    assert finish(lab, submit(lab, body))["status"] == "completed"
+
+
+def test_terminal_state_during_event_delivery():
+    from builtins import anext
+    import asyncio
+
+    from velvet.jobs import Jobs
+
+    async def consume():
+        jobs = Jobs(None)
+        job = jobs.tests["case"] = {"status": "running", "phase": "detecting"}
+        stream = jobs.test_events("case")
+        assert "detecting" in await anext(stream)
+        job.update(status="cancelled", phase="cancelled")
+        assert "cancelled" in await anext(stream)
+        assert await anext(stream, None) is None
+
+    asyncio.run(consume())
+
+
+def test_prompt_bookmarks(lab):
+    url = LAB + "/prompts"
+    client = lab.client
+    assert client.get(url).json() == {"prompts": []}
+    entry = {"title": "Утро", "positive": "  (golden light:1.2)\n" + TEXT, "negative": "fog",
+             "face": {"prompt": "smile", "negative": ""}, "seed": 0}
+    response = client.post(url, json={**entry, "title": " Утро "})
+    assert response.headers["cache-control"] == "no-store"
+    first = response.json()["prompts"][0]
+    assert first == dict(entry, id=first["id"])
+    assert client.post(url, json={**entry, "title": "утро"}).status_code == 409
+    second = client.post(url, json={"title": "Лес", "positive": "trees"}).json()["prompts"][0]
+    assert "seed" not in second and "face" not in second
+    assert client.get(url).json()["prompts"] == [second, first]
+    assert TEXT not in client.get(URL).text
+    path = lab.manager.storage.folder("data") / "saved-prompts.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["prompts"] == [second, first]
+    assert client.delete(url + "/" + first["id"]).json()["prompts"] == [second]
+    assert client.delete(url + "/" + first["id"]).status_code == 409
+    assert TEXT not in path.read_text(encoding="utf-8")
+    client.cookies.clear()
+    assert client.get(url).status_code == 401
+    assert client.post(url, json=entry).status_code == 401
+    assert client.delete(url + "/" + second["id"]).status_code == 401
+
+
+def test_prompt_library_rejects_bad_input_without_overwriting(lab):
+    url = LAB + "/prompts"
+    entry = {"title": "Тест", "positive": TEXT}
+    for change in ({"seed": True}, {"seed": -1}, {"seed": 2**53}, {"positive": "   "}, {"title": "  "},
+                   {"negative": "a" * 4097}, {"reference": {}}, {"face": {"prompt": "a", "data": "private"}}):
+        response = lab.client.post(url, json=entry | change)
+        assert response.status_code == 422 and TEXT not in response.text
+    path = lab.manager.storage.folder("data") / "saved-prompts.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("invalid", encoding="utf-8")
+    assert lab.client.get(url).status_code == 409
+    assert lab.client.post(url, json=entry).status_code == 409
+    assert path.read_text(encoding="utf-8") == "invalid"
+
+
+def test_missing_face_adapter_prevents_both_passes(lab, monkeypatch):
+    body = detail_request(lab, monkeypatch)
+    body["detail"]["adapter"] = "plus_face"
+
+    def missing(storage, adapter):
+        assert adapter == face.PLUS_FACE
+        raise engines.EngineError("missing optional adapter")
+
+    monkeypatch.setattr(face, "verify_weights", missing)
+    result = finish(lab, submit(lab, body))
+    assert result["status"] == "failed" and "missing optional adapter" in result["error"]
+    assert not lab.graphs
+    body["detail"]["adapter"] = "unknown"
+    assert lab.client.post(URL, json=body).status_code == 422

@@ -16,10 +16,12 @@ REVISION = "a0f451a5113cf9becb0847b92884cb10cbdec0ef"
 PACKAGE = "ComfyUI_IPAdapter_plus-" + REVISION
 ARCHIVE = PACKAGE + ".zip"
 ADAPTER = "ip-adapter-plus_sdxl_vit-h.safetensors"
+PLUS_FACE = "ip-adapter-plus-face_sdxl_vit-h.safetensors"
 VISION = "model.safetensors"
 HF = "https://huggingface.co/h94/IP-Adapter/resolve/018e402774aeeddd60609b4ecdb7e298259dc729/"
 WEIGHTS = {
     ADAPTER: (847517512, "3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581"),
+    PLUS_FACE: (847517512, "677ad8860204f7d0bfba12d29e6c31ded9beefdf3e4bbd102518357d31a292c1"),
     VISION: (2528373448, "6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030"),
 }
 SOURCES = {
@@ -70,8 +72,9 @@ def _digest(path, identity):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_weights(storage):
-    for name, (size, expected) in WEIGHTS.items():
+def verify_weights(storage, adapter=ADAPTER):
+    weights = {name: WEIGHTS[name] for name in (adapter, VISION)}
+    for name, (size, expected) in weights.items():
         try:
             path = local_file(storage, name)
             stat = path.stat()
@@ -80,7 +83,7 @@ def verify_weights(storage):
                 raise EngineError(f"Не совпадает размер или SHA-256 файла Models/Face/{name}.")
         except OSError as error:
             raise EngineError(f"Не удалось прочитать Models/Face/{name}. Проверьте доступ к файлу.") from error
-    return {name: size for name, (size, _) in WEIGHTS.items()}
+    return {name: size for name, (size, _) in weights.items()}
 
 
 def components(storage):
@@ -88,6 +91,7 @@ def components(storage):
         ARCHIVE: "https://github.com/cubiq/ComfyUI_IPAdapter_plus/archive/" + REVISION + ".zip",
         ADAPTER: HF + "sdxl_models/" + ADAPTER,
         VISION: HF + "models/image_encoder/" + VISION,
+        PLUS_FACE: HF + "sdxl_models/" + PLUS_FACE,
     }
     rows = []
     for name, url in links.items():
@@ -99,7 +103,7 @@ def components(storage):
                 ok = local_file(storage, name).stat().st_size == WEIGHTS[name][0]
         except (EngineError, OSError, RuntimeError):
             ok = False
-        rows.append({"name": name, "url": url, "ok": ok})
+        rows.append({"name": name, "url": url, "ok": ok, "optional": name == PLUS_FACE})
     return rows
 
 

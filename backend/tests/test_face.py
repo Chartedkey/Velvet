@@ -97,12 +97,18 @@ def test_weight_check_detects_substitution(tmp_path, monkeypatch):
     storage = Storage(tmp_path.resolve())
     root = face.folder(storage)
     root.mkdir(parents=True)
-    monkeypatch.setattr(face, "WEIGHTS", {face.VISION: (4, hashlib.sha256(b"good").hexdigest())})
+    monkeypatch.setattr(face, "WEIGHTS", {name: (4, hashlib.sha256(b"good").hexdigest())
+                                         for name in (face.ADAPTER, face.PLUS_FACE, face.VISION)})
+    (root / face.ADAPTER).write_bytes(b"good")
     with pytest.raises(EngineError):
         face.verify_weights(storage)
     model = root / face.VISION
     model.write_bytes(b"good")
-    assert face.verify_weights(storage) == {face.VISION: 4}
+    assert face.verify_weights(storage) == {face.VISION: 4, face.ADAPTER: 4}
+    with pytest.raises(EngineError):
+        face.verify_weights(storage, face.PLUS_FACE)
+    (root / face.PLUS_FACE).write_bytes(b"good")
+    assert face.verify_weights(storage, face.PLUS_FACE) == {face.VISION: 4, face.PLUS_FACE: 4}
     other = root / "new"
     other.write_bytes(b"fake")
     other.replace(model)
@@ -154,3 +160,21 @@ def test_bad_detail(patch):
         ImageTest(binding=binding, params={}, reference=sample(), detail={"prompt":"test", **patch})
     with pytest.raises(ValidationError):
         ImageTest(binding=binding, params={}, detail={"prompt":"test"})
+
+
+def test_isolated_detector_on_demo_art():
+    import asyncio
+
+    from velvet.ai_lab.face_search import locate
+
+    path = Path(__file__).resolve().parents[2] / "frontend/public/portrait.webp"
+    crop = asyncio.run(locate(path.read_bytes(), asyncio.Event()))
+    assert 300 < crop.side < 420
+
+
+def test_plus_face_listed_separately(tmp_path):
+    files = face.components(Storage(tmp_path))
+    assert {item["name"] for item in files if not item["optional"]} == {face.ARCHIVE, face.ADAPTER, face.VISION}
+    assert [item for item in files if item["optional"]] == [
+        {"name": face.PLUS_FACE, "ok": False, "optional": True, "url": face.HF + "sdxl_models/" + face.PLUS_FACE}
+    ]

@@ -4,11 +4,11 @@ import type { Crop, Photo } from './faceCrop';
 
 export type Detail = {
   mode: 'single' | 'auto' | 'manual'; sceneStrength: number; strength: number; denoise: number;
-  resolution: number; prompt: string; scene?: Photo & {crop: Crop};
+  adapter: 'plus' | 'plus_face'; resolution: number; prompt: string; negative?: string; scene?: Photo & {crop: Crop};
 };
 
 export const defaults: Detail = {
-  mode:'single', sceneStrength:25, strength:80, denoise:40, resolution:768, prompt:'natural facial expression, detailed eyes',
+  mode:'single', adapter:'plus', sceneStrength:25, strength:80, denoise:40, resolution:768, prompt:'natural facial expression, detailed eyes',
 };
 
 export async function readPhoto(source: File | string, maxPixels: number): Promise<Photo> {
@@ -43,7 +43,7 @@ export async function readScene(source: File | string, crop?: Crop) {
 export function detailParams(settings: Detail) {
   const {strength, denoise, resolution, prompt, scene, mode} = settings;
   if (mode === 'single') return undefined;
-  return { strength, denoise, resolution, prompt,
+  return { strength, denoise, resolution, prompt, negative:settings.negative, adapter:settings.adapter,
     ...(mode === 'manual' && scene ? {scene:{data:scene.url.split(',')[1], crop:scene.crop}} : {}) };
 }
 
@@ -93,9 +93,21 @@ export function DetailOptions({value, set, disabled, pick, resultUrl}: {
     </>}
     {mode !== 'single' && <>
       <strong>{mode === 'auto' ? '2 · ' : ''}Обработать лицо</strong>
+      <label>Адаптер для лица<select value={value.adapter} disabled={disabled}
+        onChange={e => set({adapter:e.target.value as Detail['adapter']})}>
+        <option value="plus">IP-Adapter Plus · стандартный</option>
+        <option value="plus_face">IP-Adapter Plus Face · для портретов</option>
+      </select></label>
+      {value.adapter === 'plus_face' && <small>Для Plus Face нужен дополнительный файл в Models\Face.
+        Ссылка есть в списке компонентов выше. {mode === 'auto' && 'Первый проход использует обычный Plus.'}</small>}
       <label>Промт для лица<textarea rows={2} maxLength={4096} required value={value.prompt} disabled={disabled}
         onChange={e => set({prompt:e.target.value})}/></label>
-      <small>Для фрагмента используются этот текст, общий негативный промт и Seed кадра.</small>
+      <label className="check"><input type="checkbox" checked={value.negative !== undefined} disabled={disabled}
+        onChange={e => set({negative:e.target.checked ? '' : undefined})}/>Отдельные исключения для лица</label>
+      {value.negative !== undefined
+        ? <label>Негативный промт для лица<textarea rows={2} maxLength={4096} value={value.negative} disabled={disabled}
+            placeholder="Пустое поле — без исключений" onChange={e => set({negative:e.target.value})}/></label>
+        : <small>Для лица используется общий негативный промт.</small>}
       <label>Влияние на лицо · {value.strength} %
         <input type="range" min="5" max="95" step="5" value={value.strength} disabled={disabled}
           onChange={e => set({strength:e.target.valueAsNumber})}/>

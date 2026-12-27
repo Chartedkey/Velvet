@@ -444,7 +444,7 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   const name = 'example.safetensors';
   let models = {};
   const submissions: { params: { positive: string; seed: number }; allow_ram: boolean }[] = [];
-  let faceReady = false;
+  let faceReady = false, portraitReady = false;
   const common = { width: 832, height: 1216, steps: 26, sampler: 'euler', scheduler: 'simple', seed: 0 };
   const split = { diffusion_model: 'Diffusion_Models', text_encoder: 'Text_Encoders', vae: 'VAE' };
   const bounds = { min: 1, max: 10000, type: 'int', step: 1 };
@@ -465,7 +465,8 @@ test('image lab imports reusable file bindings and shows a local test preview', 
     }
     return route.fulfill({ json: {
       face_files: ['ComfyUI_IPAdapter_plus-' + 'e'.repeat(40) + '.zip', 'ip-adapter-plus_sdxl_vit-h.safetensors',
-        'model.safetensors'].map(name => ({name, ok:faceReady, url:'https://example.test/fixture'})),
+        'model.safetensors', 'ip-adapter-plus-face_sdxl_vit-h.safetensors'].map((name, i) =>
+          ({name, optional:i === 3, ok:i === 3 ? portraitReady : faceReady, url:'https://example.test/fixture'})),
       models, groups: ['Checkpoints', ...Object.values(split)].map(directory =>
         ({ directory, files: [{ name, bytes: 1073741824 }] })),
       profiles: {
@@ -610,12 +611,70 @@ test('image lab imports reusable file bindings and shows a local test preview', 
     params:{seed:76, positive:'A green forest at dawn.'}});
   await expect(image.getByText(/Лицо · IP-Adapter 70/)).toBeVisible();
   await image.getByLabel('Обработка лица').selectOption('auto');
-  await image.getByLabel('Промт для лица').fill('Friendly smile');
+  await expect(image.getByText('Создать сцену и обработать лицо')).toBeEnabled();
+  await image.getByLabel('Адаптер для лица').selectOption('plus_face');
+  await expect(image.getByText('Создать сцену и обработать лицо')).toBeDisabled();
+  await expect(image.getByText(/Проверьте · Plus Face/)).toBeVisible();
+  portraitReady = true;
+  await image.getByRole('button',{name:'Проверить файлы',exact:true}).click();
+  await expect(image.getByText('Создать сцену и обработать лицо')).toBeEnabled();
+  await image.getByRole('textbox', {name:'Промт для лица',exact:true}).fill('Friendly smile');
+  await image.getByLabel('Негативный промт', {exact:true}).fill('close up');
+  await image.getByLabel('Отдельные исключения для лица').check();
+  await image.getByLabel('Негативный промт для лица').fill('blur');
   await image.getByText('Создать сцену и обработать лицо').click();
   await expect(image.getByAltText('Сцена до обработки лица')).toBeVisible();
   await expect(image.getByAltText('Лицо после обработки')).toBeVisible();
   expect(submissions[4]).toMatchObject({reference:{strength:25},params:{positive:'A green forest at dawn.'},
-    detail:{strength:80,denoise:40,resolution:768,prompt:'Friendly smile'}});
+    detail:{adapter:'plus_face',strength:80,denoise:40,resolution:768,prompt:'Friendly smile',negative:'blur'}});
+
+  const prompts: unknown[] = [];
+  await page.route('**/api/v1/lab/prompts', route => {
+    if (route.request().method() === 'POST') prompts.push({...route.request().postDataJSON(), id:'fixture'});
+    return route.fulfill({ json:{prompts} });
+  });
+  await page.route('**/api/v1/lab/prompts/fixture', route => {
+    expect(route.request().method()).toBe('DELETE');
+    prompts.pop();
+    return route.fulfill({ json:{prompts} });
+  });
+  await image.getByLabel('Промт · теги').fill('Edited');
+  await image.getByRole('textbox', {name:'Промт для лица',exact:true}).fill('Edited face');
+  await image.getByLabel('Seed').fill('23');
+  await image.getByText('Сохранить промт результата').click();
+  const dialog = image.getByRole('dialog');
+  await dialog.getByLabel('Название промта').fill('Рассвет');
+  await dialog.getByLabel('Сохранить Seed 76').check();
+  await dialog.getByText('Сохранить в библиотеку').click();
+  await expect(dialog).toHaveCount(0);
+  expect(prompts).toEqual([{id:'fixture',title:'Рассвет',positive:'A green forest at dawn.',negative:'close up',
+    face:{prompt:'Friendly smile',negative:'blur'},seed:76}]);
+  await page.setViewportSize({width:390,height:844});
+  await image.getByText('Мои промты').click();
+  await expect(dialog.getByText('Рассвет')).toBeVisible();
+  await expect.poll(() => dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.getByRole('searchbox').fill('абв');
+  await expect(dialog.getByText('Ничего не найдено.')).toBeVisible();
+  await dialog.getByRole('searchbox').fill('SMILE');
+  page.once('dialog', d => d.accept());
+  await dialog.getByText('Подставить текст').click();
+  await expect(image.getByLabel('Seed')).toHaveValue('23');
+  await expect(image.getByLabel('Промт · теги')).toHaveValue('A green forest at dawn.');
+  await expect(image.getByRole('textbox', {name:'Промт для лица',exact:true})).toHaveValue('Friendly smile');
+  await expect(image.getByLabel('Негативный промт для лица')).toHaveValue('blur');
+  await image.getByText('Мои промты').click();
+  page.once('dialog', d => d.accept());
+  await dialog.getByText('С Seed 76').click();
+  await expect(image.getByLabel('Seed')).toHaveValue('76');
+  await expect(image.getByLabel('Checkpoint')).toHaveValue(name);
+  await expect(image.getByText('Создать сцену и обработать лицо')).toBeEnabled();
+  expect(submissions).toHaveLength(5);
+  await image.getByText('Мои промты').click();
+  page.once('dialog', d => d.accept());
+  await dialog.getByRole('button', {name:'Удалить Рассвет'}).click();
+  await expect(dialog.getByText('Здесь появятся сохранённые промты.')).toBeVisible();
+  await dialog.getByLabel('Закрыть').click();
+  await page.setViewportSize({width:1440,height:900});
   await image.getByText('Обработать лицо на этом кадре').click();
   await expect(image.getByLabel('Размер овала')).toHaveValue('300');
   await image.getByLabel('Размер овала').fill('240');
@@ -632,6 +691,35 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await expect(image.getByRole('button',{name:'Обработать лицо',exact:true})).toBeDisabled();
   await image.getByLabel('Файл готовой сцены').setInputFiles('public/portrait.webp');
   await expect(image.getByRole('button',{name:'Обработать лицо',exact:true})).toBeEnabled();
+  // Even a completely silent event stream must not strand the saved scene or the cancel button.
+  let cancelled = false;
+  await page.route('**/api/v1/lab/images', route => {
+    submissions.push(route.request().postDataJSON());
+    return route.fulfill({ json:{id:'silent'} });
+  }, {times:1});
+  await page.route('**/api/v1/lab/jobs/silent/events', () => {});
+  await page.route('**/api/v1/lab/jobs/silent/cancel', route => {
+    cancelled = true;
+    return route.fulfill({json:{requested:true}});
+  });
+  await page.route('**/api/v1/lab/jobs/silent', route => route.fulfill({json:{
+    id:'silent', status:cancelled ? 'cancelled' : 'running', phase:cancelled ? 'cancelled' : 'detecting',
+    metrics:{}, original:'original',
+  }}));
+  await image.getByLabel('Обработка лица').selectOption('auto');
+  await image.getByLabel('Seed').fill('');
+  await image.getByText('Создать сцену и обработать лицо').click();
+  await expect(image.getByText('Поиск лица на сцене')).toBeVisible({timeout:7000});
+  await expect(image.getByText('Seed ' + submissions[6].params.seed + ' · Tests', {exact:false})).toBeVisible();
+  await image.getByText('Сохранить промт результата').click();
+  await expect(dialog.getByLabel('Сохранить Seed ' + submissions[6].params.seed)).toBeVisible();
+  await dialog.getByLabel('Закрыть').click();
+  await image.getByText('Остановить генерацию').click();
+  await expect(image.getByText('Останавливаем генерацию…')).toBeDisabled();
+  await expect(image.getByText('Тест остановлен')).toBeVisible({timeout:7000});
+  await expect(image.getByAltText('Сцена до обработки лица')).toBeVisible();
+  await expect(image.getByText('Создать сцену и обработать лицо')).toBeEnabled();
+  expect(submissions).toHaveLength(7);
   await image.getByLabel('Обработка лица').selectOption('single');
   await expect(image.getByLabel('Влияние лица')).toHaveValue('70');
   await image.getByRole('button',{name:'Убрать',exact:true}).click();
@@ -644,6 +732,12 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await expect(image.getByText(/Оставлен предыдущий референс/)).toBeVisible();
   await image.getByLabel('Профиль графа').selectOption('anima');
   await expect(image.getByAltText('Кадрирование референса')).toHaveCount(0);
+  await image.getByText('Сохранить промт', {exact:true}).click();
+  await dialog.getByLabel('Название промта').fill('Лес');
+  await dialog.getByLabel('Название промта').press('Enter');
+  await expect(dialog).toHaveCount(0);
+  expect(prompts).toEqual([{id:'fixture',title:'Лес',positive:'A green forest at dawn.',negative:'close up'}]);
+  expect(submissions).toHaveLength(7);
   await area.getByRole('button', { name: 'Производительность' }).click();
   const perf = area.locator('.lab-performance');
   await perf.getByText('Обновить список').click();

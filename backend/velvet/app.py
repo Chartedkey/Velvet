@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from .ai_lab import image_graphs
+from .ai_lab import image_graphs, prompts
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
@@ -634,6 +634,24 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         if manager is None:
             fail("desktop_required", "Установите Velvet для Windows.", 409)
         return manager
+
+    def prompt_library(**changes):
+        try:
+            return prompts.library(image_manager().storage, **changes)
+        except prompts.LibraryError as error:
+            fail("prompt_library", str(error), 409)
+
+    @app.get(prefix + "/lab/prompts")
+    def list_prompts():
+        return prompt_library()
+
+    @app.post(prefix + "/lab/prompts")
+    def save_prompt(body: prompts.Bookmark):
+        return prompt_library(add=body)
+
+    @app.delete(prefix + "/lab/prompts/{key}")
+    def delete_prompt(key: str):
+        return prompt_library(delete=key)
 
     @app.get(prefix + "/lab/images")
     def image_settings():

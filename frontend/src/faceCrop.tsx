@@ -4,7 +4,7 @@ import { Check, Copy, RotateCcw } from 'lucide-react';
 
 export type Crop = { x: number; y: number; side: number };
 export type Photo = { url: string; width: number; height: number };
-export type FaceFile = { name: string; ok: boolean; url: string };
+export type FaceFile = { optional?: boolean; name: string; ok: boolean; url: string };
 const limit = (value: number, max: number) => Math.round(Math.max(0, Math.min(value, max)));
 
 export function initialCrop({width, height}: Photo, target = false): Crop {
@@ -88,10 +88,10 @@ export function FaceFiles({files, refresh, disabled}: {
   }
   return <details className="face-files" open={!ready}>
     <summary>{ready ? 'Компоненты найдены · IP-Adapter Plus SDXL' : 'Нужны компоненты IP-Adapter Plus SDXL'}</summary>
-    <small>Сохраните три файла в <b>Models\Face</b> внутри папки Velvet. Создайте папку Face, если её нет.
-      ZIP распаковывать не нужно. Общий размер около 3,14 ГиБ.</small>
+    <small>Сохраните {files.some(f => f.optional) ? 'четыре файла' : 'три файла'} в <b>Models\Face</b> внутри папки Velvet. Создайте папку Face, если её нет.
+      ZIP распаковывать не нужно. Общий размер около {files.some(f => f.optional) ? '3,93' : '3,14'} ГиБ.</small>
     {files.map(file => <div key={file.name}>
-      <small>{file.ok ? '✓ ' : 'Проверьте · '}{file.name}</small>
+      <small>{file.ok ? '✓ ' : 'Проверьте · '}{file.optional && 'Plus Face · '}{file.name}</small>
       <button type="button" className="text-button" onClick={() => void copy(file)}>
         {copied === file.name ? <><Check size={14}/> Скопировано</> : <><Copy size={14}/> Скопировать ссылку</>}
       </button>

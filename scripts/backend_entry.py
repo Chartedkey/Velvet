@@ -1,15 +1,20 @@
 import sys
 from pathlib import Path
 
-from velvet.__main__ import main
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--check-face-detector"]:
-        from PIL import Image
+    if sys.argv[1:] == ["--detect-face"]:
+        from velvet.ai_lab.face_search import worker
 
-        from velvet.ai_lab.detail import detect
+        sys.exit(worker())
+    elif sys.argv[1:] == ["--check-face-detector"]:
+        import asyncio
 
-        with Image.open(Path(sys._MEIPASS) / "frontend/dist/portrait.webp") as portrait:
-            detect(portrait)
+        from velvet.ai_lab.face_search import locate
+
+        data = (Path(sys._MEIPASS) / "frontend/dist/portrait.webp").read_bytes()
+        if asyncio.run(locate(data, asyncio.Event())) is None:
+            sys.exit(1)
     else:
+        from velvet.__main__ import main
+
         main()

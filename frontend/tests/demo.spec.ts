@@ -952,7 +952,9 @@ test('appearance library edits a local vision draft and reuses a different perso
 
 test('scene dialogue accepts edited proposals, discards rejected context and restores SDXL drafts', async ({page}) => {
   const name = 'demo.safetensors';
-  const model = 'fixture:local';
+  const model = 'hf.co/Example/Long-Model-Name-9B-NEO-IMATRIX-MAX-MTP-i1-GGUF:Q6_K';
+  const other = 'hf.co/Example/Model-X-12B-v1-GGUF:Q4_K_M';
+  let models = [{name:model,bytes:7558902869}, {name:other,bytes:7477000000}];
   const profile = { label: 'SDXL', style: 'tags', slots:{checkpoint:'Checkpoints'},
     defaults:{seed:0,negative:''} };
   await page.route('**/api/v1/lab', route => route.fulfill({ json:{
@@ -968,7 +970,7 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
       constraints:{seed:{type:'int',min:0,max:10000,step:1}}}});
   });
   await page.route('**/api/v1/engines/ollama/models', route =>
-    route.fulfill({json:{catalog:{models:[{name:model}]}}}));
+    route.fulfill({json:{catalog:{models}}}));
   const scene = 'Лисица идёт по набережной Парижа в полный рост. Обязательно голубое платье.';
   const first = scene + ' Вечер, отражения фонарей на мокрой мостовой.';
   const second = scene + ' Фонари, сухая мостовая.';
@@ -1008,8 +1010,21 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   const question=area.getByLabel('Вопрос или уточнение');
   await description.fill(scene);
   await button('Обновить список').click();
+  const picker = area.getByLabel('Локальная модель Ollama');
+  await expect(picker).toHaveValue(model);
+  await picker.selectOption(other);
+  models = [{name:model,bytes:7558902869}];
+  await button('Обновить список').click();
+  await expect(picker).toHaveValue('');
+  await expect(area.getByText(/Прежней модели больше нет/)).toBeVisible();
+  await expect(button('Предложить улучшения')).toBeDisabled();
+  models = [...models, {name:other,bytes:0}];
+  await button('Обновить список').click();
+  await expect(picker.locator('option').filter({hasText:other})).toHaveJSProperty('disabled', true);
+  await picker.selectOption(model);
   await button('Предложить улучшения').click();
   await expect(proposal).toHaveValue(first);
+  expect(calls[0]).toMatchObject({model});
   await expect(description).toHaveValue(scene);
   await expect(button('Подготовить промт')).toBeDisabled();
   await question.fill('Оставь фонари, но без дождя.');
@@ -1030,7 +1045,7 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   await area.getByLabel('Подготовить негативный промт').check();
   await button('Подготовить промт').click();
   await expect(area.getByText(positive,{exact:true})).toBeVisible();
-  expect(calls[2]).toMatchObject({scene:edited,appearance:'Белая грудка, зелёные глаза',negative:true,art:'semi',weights:true});
+  expect(calls[2]).toMatchObject({model,scene:edited,appearance:'Белая грудка, зелёные глаза',negative:true,art:'semi',weights:true});
   expect(calls[2]).not.toHaveProperty('discussion');
   await expect(area.getByLabel('Промт · теги')).toHaveValue('');
   await expect(button('Создать изображение')).toBeDisabled();

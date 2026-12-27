@@ -158,7 +158,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply }
         onChange={e => h.setAppearance(e.target.value)}/></label>
       <label>Описание на русском языке<textarea rows={3} maxLength={4096} value={h.scene} disabled={disabled}
         placeholder="Например, домик среди заснеженных сосен на рассвете" onChange={e => h.setScene(e.target.value)}/></label>
-      <ModelSelect value={h.model} set={h.setModel} disabled={disabled} selected={selected}/>
+      <ModelSelect value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
       {h.dialog.open && <SceneDiscussion dialog={h.dialog} disabled={disabled} available={available} ask={h.ask}/>}
       {h.canWeight && <div>
         <label className="check"><input type="checkbox" checked={h.weights} disabled={disabled}

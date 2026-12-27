@@ -117,23 +117,31 @@ export function useRun<T extends Run>(refresh: () => void) {
 export function ModelSelect({ value, set, disabled, selected }: {
   value: string; set: (value: string) => void; disabled: boolean; selected?: string | null;
 }) {
-  const [names, setNames] = useState<string[]>(value ? [value] : []);
+  const [models, setModels] = useState<{name: string; bytes?: number | null}[]>(value ? [{name: value}] : []);
   const [loading, setLoading] = useState(false);
   const [issue, setIssue] = useState('');
   async function load() {
     setLoading(true); setIssue('');
     try {
-      const data = await request<{ catalog: { models: {name: string}[] } }>('/engines/ollama/models', 'POST');
-      const items = data.catalog.models.map(m => m.name);
-      setNames(items);
-      set(items.find(n => n === value) || items.find(n => n === selected) || (items.length === 1 ? items[0] : ''));
+      const data = await request<{ catalog: { models: typeof models } }>('/engines/ollama/models', 'POST');
+      const items = data.catalog.models;
+      setModels(items);
+      const names = items.filter(m => m.bytes !== null && m.bytes !== 0).map(m => m.name);
+      // Never replace a missing selection with another model when the server or catalog changes.
+      const preferred = value || selected;
+      const next = preferred && names.includes(preferred) ? preferred : !value && names.length === 1 ? names[0] : '';
+      set(next);
       if (!items.length) setIssue('Локальные модели не найдены.');
+      else if (value && !items.some(m => m.name === value)) setIssue('Прежней модели больше нет в списке Ollama. Выберите другую модель.');
+      else if (names.length !== items.length) setIssue('Ollama не подтвердила размер некоторых моделей. Проверьте загрузку и обновите список.');
     } catch (e) { setIssue((e as Error).message); } finally { setLoading(false); }
   }
   return <div>
-    <div className="lab-picker"><label>Локальная модель Ollama<select disabled={disabled || loading || !names.length} value={value}
-      onChange={e => set(e.target.value)}><option value="">Выберите модель</option>
-      {names.map(n => <option key={n}>{n}</option>)}</select></label>
+    <div className="lab-picker"><label>Локальная модель Ollama<select disabled={disabled || loading || !models.length} value={value}
+      onChange={e => { setIssue(''); set(e.target.value); }}><option value="">Выберите модель</option>
+      {models.map(({name, bytes}) => <option key={name} value={name} disabled={bytes === 0 || bytes === null}>
+        {name}{bytes === null || bytes === 0 ? ' · размер неизвестен' : ''}
+      </option>)}</select></label>
       <button className="button subtle small" type="button" disabled={disabled || loading}
         onClick={() => void load()}><RefreshCw size={14}/>{loading ? 'Поиск…' : 'Обновить список'}</button>
     </div>

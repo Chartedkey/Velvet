@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Images, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
 import type { Reading, Report } from './performance';
-import type { FaceFile } from './faceCrop';
+import { detailParams, FaceComparison, readScene, type Detail } from './faceDetail';
+import type { Crop, FaceFile } from './faceCrop';
 import { ReferenceInput, strength, type Reference } from './reference';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
@@ -17,12 +18,13 @@ export type Config = {
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
   groups: { directory: string; files: { name: string; bytes: number | null }[] }[];
 };
-type Test = Reading & { report?: Report; id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
+type Test = Reading & { original?: string; detected_crop?: Crop; pass_name?: string; report?: Report; id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
   metrics: { total_ms?: number; peak_vram?: number; peak_ram?: number; estimated_mib?: number } };
 const labels: Record<string, string> = { checkpoint: 'Checkpoint', diffusion_model: 'Модель диффузии',
   text_encoder: 'Текстовый энкодер', vae: 'VAE', width: 'Ширина', height: 'Высота', steps: 'Шаги', cfg: 'CFG',
   seed: 'Seed', sampler: 'Сэмплер', scheduler: 'Планировщик', clip_skip: 'Слой CLIP' };
 const stages: Record<string, string> = { queued: 'Ожидание в очереди', starting: 'Подготовка', comfy_start: 'Запуск ComfyUI',
+  detecting: 'Поиск лица на сцене', preparing_patch: 'Подготовка области лица', compositing: 'Сохранение обработанного кадра',
   face_check: 'Проверка файлов IP-Adapter и CLIP Vision', checking: 'Проверка компонентов и памяти', rendering: 'Генерация', saving: 'Получение PNG',
   releasing: 'Освобождение памяти', cancelled: 'Тест остановлен', failed: 'Тест не завершён', completed: 'Изображение готово' };
 const endpoint = '/lab/images';
@@ -55,6 +57,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const [cpuEncoder, setCpuEncoder] = useState(false);
   const [bf16, setBf16] = useState(false);
   const [usedModel, setUsedModel] = useState('');
+  const [usedScene, setUsedScene] = useState<Detail['scene']>();
   const [usedSeed, setUsedSeed] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const profile = config?.profiles[profileId];
@@ -94,8 +97,25 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   });
   const faceFiles = config.face_files ?? [];
   const faceMode = reference?.mode === 'face';
+  const detail = faceMode && reference.detail.mode !== 'single' ? reference.detail : undefined;
+  const manual = detail?.mode === 'manual';
   const faceReady = !faceMode || (faceFiles.length === 3 && faceFiles.every(file => file.ok));
   const ready = selected.every(row => row.file);
+  const canSubmit = ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
+    (manual ? !!detail.scene : !!prompt.trim() && helper.ready);
+  const originalUrl = result?.original ? API + endpoint + '/' + result.original : '';
+  const resultUrl = result?.image ? API + endpoint + '/' + result.id : undefined;
+  const repeatUrl = originalUrl || resultUrl;
+  async function repeat() {
+    if (!repeatUrl || !reference) return;
+    await perform(async () => {
+      const scene = await readScene(repeatUrl, result?.detected_crop);
+      setReference({...reference, mode:'face', detail:{...reference.detail,mode:'manual',scene}});
+      setParams({...params,seed:usedSeed});
+      setNote('Исходная сцена и Seed выбраны. Проверьте овал и нажмите «Обработать лицо».');
+      requestAnimationFrame(() => document.querySelector('.face-oval')?.scrollIntoView({block:'center'}));
+    });
+  }
   const bytes = selected.reduce((n, row) => n + (row.file?.bytes || 0), 0);
   const tags = (style === 'auto' ? profile.style : style) === 'tags';
   const binding: Model = { display_name: displayName.trim(), memory_mode: memory, prompt_style: style, profile: profileId, components: files, defaults: noPrompt(params) };
@@ -126,15 +146,18 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   function submit() {
     const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
     setError(''); setNote(''); setUsedSeed(seed);
+    setUsedScene(manual ? detail.scene : undefined);
     setUsedModel([nameOf(binding), profile?.label, tags ? 'Теги' : 'Связное описание',
-      reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', tiled && 'VAE по частям',
+      detail ? (manual ? 'Готовая сцена' : 'Сцена ' + detail.sceneStrength + ' %') + ' · Лицо ' + detail.strength + ' %' :
+        reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', tiled && 'VAE по частям',
       allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
     void image.start(endpoint, { binding, allow_ram: memory !== 'gpu',
       ...(reference && profileId === 'illustrious' ? { reference: {
         data: reference.url.split(',')[1], mode:reference.mode, strength:strength(reference),
         ...(faceMode ? {crop:reference.crop} : {}) } } : {}),
+      ...(detail ? {detail:detailParams(detail)} : {}),
       tiled_vae: tiled, cpu_encoder: allowEncoder && cpuEncoder, bf16: allowBf16 && bf16,
-      params: { ...params, seed, positive: prompt, ...(hasNegative ? { negative } : {}) } });
+      params: { ...params, seed, positive: manual ? detail.prompt : prompt, ...(hasNegative ? { negative } : {}) } });
   }
   return <div className="image-lab">
     <div className="lab-selector surface">
@@ -153,27 +176,27 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
       })}><RefreshCw size={16}/>Обновить файлы</button>
     </div>
     {note && <div className="lab-feedback" role="status">{note}</div>}
-    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (!disabled && helper.ready && ready && faceReady && !blocked && prompt.trim()) submit(); }}>
+    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (canSubmit) submit(); }}>
       <div className="image-left">
         <section className="surface lab-options">
           <h2><Images size={18}/>Сцена</h2>
-          <PromptHelper helper={helper} disabled={disabled} selected={selectedText} canNegate={hasNegative}
+          {!manual && <><PromptHelper helper={helper} disabled={disabled} selected={selectedText} canNegate={hasNegative}
             apply={draft => {
               if ((prompt || negative) && !window.confirm('Заменить текущие поля промта подготовленным текстом?')) return;
               setPrompt(draft.positive); setNegative(draft.negative || ''); helper.setApplied(true);
             }}/>
           <label>Промт · {tags ? 'теги' : 'описание'}
             <textarea required value={prompt} maxLength={4096} rows={3} disabled={disabled} placeholder="Опишите изображение…"
-              onChange={e => setPrompt(e.target.value)}/></label>
+              onChange={e => setPrompt(e.target.value)}/></label></>}
           {hasNegative ? <label>Негативный промт<textarea rows={2} maxLength={4096} placeholder="Необязательно"
             disabled={disabled} value={negative} onChange={e => setNegative(e.target.value)}/></label>
             : <span className="fine muted">В этом графе CFG равен 1. Негативный промт отключён.</span>}
-          <button type="button" className="text-button" disabled={disabled} onClick={() =>
+          {!manual && <button type="button" className="text-button" disabled={disabled} onClick={() =>
             setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
-              : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>
+              : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>}
           {profileId === 'illustrious'
             ? <ReferenceInput value={reference} set={setReference} width={Number(params.width)}
-              height={Number(params.height)} resultUrl={result?.image ? API + endpoint + '/' + result.id : undefined}
+              height={Number(params.height)} resultUrl={resultUrl}
               files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
               busy={setBusy} disabled={disabled}/>
             : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>}
@@ -209,10 +232,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           {active ? <button className="button subtle" type="button" disabled={busy}
             onClick={() => void image.cancel()}>
             <Square size={15}/>Остановить генерацию</button>
-            : <button className="button primary" disabled={!ready || !faceReady || blocked || disabled || !prompt.trim() || !helper.ready}>
-              <Sparkles size={16}/>Создать изображение</button>}
+            : <button className="button primary" disabled={!canSubmit}>
+              <Sparkles size={16}/>{manual ? 'Обработать лицо' : detail ? 'Создать сцену и обработать лицо' : 'Создать изображение'}</button>}
         </section>
         <section className="surface image-result">
+          {active && result?.pass_name && <strong>{result.pass_name === 'scene' ? '1 · Сцена' : 'Обработка лица'}</strong>}
           <h2>{result ? stages[result.phase] || result.phase : active ? 'Ожидание' : 'Результат теста'}</h2>
           {result && <small>{usedModel}</small>}
           {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
@@ -225,6 +249,18 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             </a>
             <small>Tests\Images\{result.image}</small>
           </>}
+          {resultUrl && usedScene && <FaceComparison before={usedScene.url} after={resultUrl} crop={usedScene.crop}/>}
+          {resultUrl && originalUrl && result?.detected_crop &&
+            <FaceComparison before={originalUrl} after={resultUrl} crop={result.detected_crop}/>}
+          {originalUrl && result && <div className="original-scene">
+            <strong>Исходная сцена сохранена</strong>
+            <a href={originalUrl} download={result.original + '.png'}>
+              <img src={originalUrl} alt="Сцена до обработки лица"/>
+              <span><Download size={15}/> Скачать исходный PNG</span>
+            </a>
+          </div>}
+          {!active && faceMode && repeatUrl && !manual && <button type="button" className="button subtle" disabled={disabled}
+            onClick={() => void repeat()}>Обработать лицо на этом кадре</button>}
           {result && !active && <small>Seed {usedSeed} · {((result.metrics.total_ms || 0) / 1000).toFixed(1)} с · Пики по системе
             VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
           {!active && result && <button type="button" className="text-button" disabled={disabled}
@@ -257,6 +293,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           {profile.slots.checkpoint && ' · Энкодер и VAE встроены'}</small>
         <div className="form-grid">
           {Object.entries(params).map(([key, value]) => {
+            if (manual && ['width','height'].includes(key)) return null;
             const c = data.constraints[key];
             return <label key={key}>{labels[key]}
               {c.type === 'choice' ? <select disabled={disabled} value={value} onChange={e => setParams({ ...params, [key]: e.target.value })}>

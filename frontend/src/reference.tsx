@@ -3,11 +3,14 @@ import { ImagePlus, Trash2 } from 'lucide-react';
 import { FaceCrop, FaceFiles, initialCrop } from './faceCrop';
 import type { FaceFile, Photo, Crop } from './faceCrop';
 
+import { defaults, DetailOptions, readPhoto, readScene, type Detail } from './faceDetail';
+
 export type Reference = Photo & {
-  mode: 'frame' | 'face'; frameStrength: number; faceStrength: number; crop: Crop;
+  detail: Detail; mode: 'frame' | 'face'; frameStrength: number; faceStrength: number; crop: Crop;
 };
 
-export const strength = (ref: Reference) => ref.mode === 'face' ? ref.faceStrength : ref.frameStrength;
+export const strength = (ref: Reference) => ref.mode === 'frame' ? ref.frameStrength :
+  ref.detail.mode === 'auto' ? ref.detail.sceneStrength : ref.faceStrength;
 
 export function ReferenceInput({ value, set, disabled, width, height, busy, resultUrl, files, refresh }: {
   value?: Reference; set: (item?: Reference) => void; disabled: boolean;
@@ -18,33 +21,24 @@ export function ReferenceInput({ value, set, disabled, width, height, busy, resu
     setIssue('');
     busy(true);
     try {
-      let file: Blob;
-      if (typeof source === 'string') {
-        const response = await fetch(source, { redirect: 'error' });
-        if (!response.ok) throw new Error();
-        file = await response.blob();
-      } else file = source;
-      if (!file.size || file.size > 8 * 1024 ** 2 || !['image/png','image/jpeg','image/webp'].includes(file.type)) {
-        throw new Error();
-      }
-      const url = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = reader.onabort = reject;
-        reader.readAsDataURL(file);
-      });
-      const preview = new Image();
-      preview.src = url;
-      await preview.decode();
-      if (preview.naturalWidth * preview.naturalHeight > 16000000) throw new Error();
-      const photo = {url, width:preview.naturalWidth, height:preview.naturalHeight};
+      const photo = await readPhoto(source, 16000000);
       if (value?.mode === 'face' && Math.min(photo.width, photo.height) < 32) throw new Error();
-      set({ ...photo, mode:value?.mode ?? 'frame', frameStrength:value?.frameStrength ?? 45,
+      set({ ...photo, detail:value?.detail ?? defaults, mode:value?.mode ?? 'frame', frameStrength:value?.frameStrength ?? 45,
         faceStrength:value?.faceStrength ?? 60, crop:initialCrop(photo) });
     } catch {
       setIssue('Не удалось загрузить референс. Нужен статичный PNG, JPEG или WebP до 8 МиБ и 16 Мп.'
         + (value ? ' Оставлен предыдущий референс.' : ''));
     } finally { busy(false); }
+  }
+  function edit(patch: Partial<Detail>) {
+    if (value) set({...value, detail:{...value.detail,...patch}});
+  }
+  async function pickScene(source: File | string) {
+    setIssue('');
+    busy(true);
+    try { edit({scene:await readScene(source)}); }
+    catch { setIssue('Проверьте сцену. Нужен PNG, JPEG или WebP от 32 пикселей до 4 Мп и 8 МиБ.'); }
+    finally { busy(false); }
   }
   return <div className="lab-reference">
     <div className="reference-actions">
@@ -71,18 +65,19 @@ export function ReferenceInput({ value, set, disabled, width, height, busy, resu
           aria-pressed={value.mode === 'face'} onClick={() => set({...value, mode:'face'})}>Лицо</button>
       </div>
       {value.mode === 'face' ? <>
+        <strong>Лицо на референсе</strong>
         <FaceCrop photo={value} crop={value.crop} disabled={disabled} set={crop => set({...value,crop})}/>
         <FaceFiles files={files} refresh={refresh} disabled={disabled}/>
+        <DetailOptions value={value.detail} set={edit} disabled={disabled} pick={pickScene} resultUrl={resultUrl}/>
       </> : <div className="reference-frame">
         <img src={value.url} alt="Кадрирование референса" style={{aspectRatio: (width || 1) + '/' + (height || 1)}}/>
         <small>SDXL img2img сохраняет композицию исходного кадра. Обрезка по центру.</small>
       </div>}
-      <label>{value.mode === 'face' ? 'Влияние лица' : 'Влияние референса'} · {strength(value)} %
+      {(value.mode === 'frame' || value.detail.mode === 'single') && <label>{value.mode === 'face' ? 'Влияние лица' : 'Влияние референса'} · {strength(value)} %
         <input type="range" min="5" max="95" step="5" value={strength(value)} disabled={disabled}
           onChange={e => set({...value, [value.mode === 'face' ? 'faceStrength' : 'frameStrength']: e.target.valueAsNumber})}/>
-      </label>
-      {value.mode === 'face' && <small>В ComfyUI попадёт только выделенная область. Одежду, позу и место задайте в промте.
-        Влияние действует на весь результат. Точное сходство не гарантировано. При смене режима Velvet перезапустит свой ComfyUI.</small>}
+      </label>}
+      {value.mode === 'face' && <small>Из референса в ComfyUI попадёт только выделенная область. Точное сходство не гарантировано. При смене режима Velvet перезапустит свой ComfyUI.</small>}
     </>}
     <small className="muted">Эксперимент · Illustrious / SDXL. Можно использовать весь кадр или выделить лицо.
       Используйте свои или разрешённые изображения. Обработка локальная.</small>

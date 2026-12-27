@@ -36,10 +36,12 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     --add-data "$(Join-Path $PWD 'backend/alembic'):alembic" `
     --add-data "$(Join-Path $PWD 'config'):config" `
     --add-data "${SevenZip}/x64/7za.exe:7zip" --add-data "${SevenZip}/License.txt:7zip" `
-    --collect-submodules uvicorn --collect-data alembic scripts/backend_entry.py
+    --collect-data cv2 --copy-metadata numpy --collect-submodules uvicorn --collect-data alembic scripts/backend_entry.py
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 if ($env:GITHUB_ACTIONS -eq 'true') {
+    $Detector = Start-Process -FilePath "$Sidecar/velvet-backend-$Target.exe" -ArgumentList '--check-face-detector' -Wait -PassThru
+    if ($Detector.ExitCode -ne 0) { throw 'Packaged face detector did not recognize the demo portrait.' }
     $env:VELVET_TEST_7ZIP = Join-Path $SevenZip 'x64/7za.exe'
     $env:PYTHONPATH = Join-Path $PWD 'backend'
     & $Python -m pytest -q backend/tests/test_engine_setup.py backend/tests/test_engine_runtime.py backend/tests/test_lab.py backend/tests/test_lab018.py backend/tests/test_lab019.py backend/tests/test_face.py backend/tests/test_image_graphs.py backend/tests/test_comfy.py backend/tests/test_support.py

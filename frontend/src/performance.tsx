@@ -7,7 +7,7 @@ import type { Config } from './imageLab';
 
 type Point = [number, number | null, number, number | null, number | null, string];
 export type Reading = {
-  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_face'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
+  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'scene_ms'|'detail_ms'|'peak_scene_vram'|'peak_detail_vram'|'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_face'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
   trace?: Point[]; stages?: [number, string][]; node?: string; steps?: number[]; interval_ms?: number;
   warning?: {free: number; elapsed_ms: number}; memory_mode?: string;
   protection?: {reserve: number; seconds: number; mode: string};
@@ -15,6 +15,7 @@ export type Reading = {
 export type Report = { version: string; profile: string; parameters: Record<string, string | number>; runs: Reading[] };
 type Series = Run & { report?: Report; index?: number; current?: Reading };
 const names: Record<string, string> = {
+  SetLatentNoiseMask: 'Маска лица', detecting: 'Поиск лица', preparing_patch: 'Подготовка лица', compositing: 'Сборка кадра',
   CLIPVisionLoader: 'Загрузка CLIP Vision', IPAdapterModelLoader: 'Загрузка IP-Adapter',
   IPAdapterAdvanced: 'Обработка лица', matrix_alignment: 'Несовместимый размер матрицы', LoadImage: 'Загрузка референса', VAEEncode: 'Кодирование референса',
   VAEDecodeTiled: 'Декодирование VAE по частям', ModelComputeDtype: 'Выбор точности',
@@ -83,6 +84,8 @@ export function RunStats({ data: d, expanded = false }: { data: Reading; expande
     {(m.peak_encode != null || m.peak_sample != null || m.peak_decode != null) &&
       <small>Пики VRAM по системе · текст {size(m.peak_encode)} · сэмплирование {size(m.peak_sample)} · VAE {size(m.peak_decode)}</small>}
     {m.peak_face != null && <small>Пик VRAM по системе при обработке лица · {size(m.peak_face)}</small>}
+    {m.scene_ms != null && <small>Граф сцены · {sec(m.scene_ms)} · пик VRAM {size(m.peak_scene_vram)}</small>}
+    {m.detail_ms != null && <small>Граф лица · {sec(m.detail_ms)} · пик VRAM {size(m.peak_detail_vram)}</small>}
     {m.graph_ms != null && <small>Запуск движка {sec(m.engine_ms)} · граф {sec(m.graph_ms)} · выгрузка {sec(m.release_ms)}</small>}
     {m.queue_ms != null && <small>Ожидание в очереди {sec(m.queue_ms)}</small>}
     {m.switch_ms != null && <small>Подготовка к смене движка {sec(m.switch_ms)}</small>}

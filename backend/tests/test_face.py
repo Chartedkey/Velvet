@@ -108,3 +108,49 @@ def test_weight_check_detects_substitution(tmp_path, monkeypatch):
     other.replace(model)
     with pytest.raises(EngineError):
         face.verify_weights(storage)
+
+
+def test_detector_on_demo_art():
+    from velvet.ai_lab.detail import detect
+
+    with Image.open(Path(__file__).resolve().parents[2] / "frontend/public/portrait.webp") as image:
+        face_box = detect(image)
+        assert 325 < face_box.x + face_box.side / 2 < 400
+        assert 245 < face_box.y + face_box.side / 2 < 320
+        assert 300 < face_box.side < 420
+    with pytest.raises(EngineError, match="вручную"):
+        detect(Image.new("RGB", (192, 256)))
+
+
+@pytest.mark.parametrize("x,y", [(0, 0), (279, 157), (10, 106)])
+def test_detail_preserves_every_pixel_outside_oval(x, y):
+    from velvet.ai_lab import detail
+
+    scene = Image.effect_noise((343, 221), 80).convert("RGB")
+    settings = detail.Detail(prompt="test", scene={"data":base64.b64encode(detail.encode(scene)).decode(),
+                                                   "crop":{"x":x, "y":y, "side":64}})
+    patch = detail.prepare(settings.scene.data, settings)
+    with Image.open(io.BytesIO(patch.png)) as frame:
+        assert frame.size == (768, 768) and frame.mode == "RGBA"
+        assert frame.getchannel("A").getextrema() == (0, 255)
+    output = patch.composite(detail.encode(Image.new("RGB", patch.size, "red")))
+    with Image.open(io.BytesIO(output)) as after:
+        assert after.size == scene.size and not after.info
+        mask = Image.new("L", scene.size)
+        mask.paste(detail.oval(64), (x, y))
+        assert after.getpixel((x + 32, y + 32)) == (255, 0, 0)
+        assert all(a == b for a, b, m in zip(scene.getdata(), after.getdata(), mask.getdata()) if not m)
+    with pytest.raises(EngineError):
+        patch.composite(detail.encode(scene))
+
+
+@pytest.mark.parametrize("patch", [
+    {"strength": True}, {"strength": 96}, {"resolution": 2048}, {"denoise": 0}, {"prompt":" "},
+    {"scene":{"path":"private.png"}}, {"scene":{"data":"test","crop":{"x":1,"y":1,"side":31}}},
+])
+def test_bad_detail(patch):
+    binding = {"profile":"illustrious","components":{"checkpoint":"fixture.safetensors"}}
+    with pytest.raises(ValidationError):
+        ImageTest(binding=binding, params={}, reference=sample(), detail={"prompt":"test", **patch})
+    with pytest.raises(ValidationError):
+        ImageTest(binding=binding, params={}, detail={"prompt":"test"})

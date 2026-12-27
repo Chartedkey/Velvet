@@ -201,3 +201,9 @@
 .model-note > button { display: inline-flex; gap: 7px; align-items: center; }
 .model-note > p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; line-height: 1.5; font-size: .88rem; margin: 6px 0 0; }
 .model-note .lab-options { grid-template-columns: minmax(0, 1fr); }
+.appearance-dialog { width: min(630px, 94vw); }
+.appearance-dialog .lab-options { grid-template-columns: minmax(0, 1fr); padding: 20px; }
+.appearance-dialog small { overflow-wrap: anywhere; line-height: 1.5; }
+.appearance-dialog header { gap: 8px; }
+.appearance-dialog textarea { min-height: 8rem; }
+.appearance-dialog label.button:has(input:disabled) { opacity: .5; cursor: default; }

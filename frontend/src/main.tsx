@@ -235,7 +235,9 @@ function App() {
       {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
       {state && <LabView visible={page === 'lab'} lab={lab} settings={() => go('settings')} />}
       {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
-      {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor key={page + (state.character?.persona_id ?? "")} state={state} wizard={page === 'wizard'}
+      {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor
+        vision={{enabled: !!lab.snapshot?.enabled, selected: lab.snapshot?.enabled ? lab.snapshot.preferences.selection : null, refresh: lab.refresh}}
+        key={page + (state.character?.persona_id ?? "")} state={state} wizard={page === 'wizard'}
         onBack={onWizardBack} refresh={refresh} onReplace={() => go('wizard')} onSave={async form => {
           const { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed } = form;
           await request('/character' + (page === 'wizard' && character ? '?replace=true' : ''), 'PUT',

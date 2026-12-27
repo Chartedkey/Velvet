@@ -41,7 +41,7 @@ def input_folder(storage):
     return managed_dir(tests / "ComfyInput", root)
 
 
-def normalize(ref, size):
+def normalize(ref, size, *, face_size=224):
     try:
         data = base64.b64decode(ref.data, validate=True)
         if len(data) > LIMIT:
@@ -55,7 +55,7 @@ def normalize(ref, size):
                 if c.x + c.side > source.width or c.y + c.side > source.height:
                     raise EngineError("Выделите лицо внутри изображения.")
                 source = source.crop((c.x, c.y, c.x + c.side, c.y + c.side))
-                size = (224, 224)
+                size = (face_size, face_size)
             canvas = ImageOps.fit(source, size, method=Image.Resampling.LANCZOS)
             canvas.info.clear()
             encoded = io.BytesIO()

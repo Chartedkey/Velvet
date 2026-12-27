@@ -10,6 +10,7 @@ from ..engine_runtime import owns_listener
 from ..engines import EngineError
 from ..support import record
 from . import comfy, ollama
+from .appearance import PhotoDraft
 from .assistant import Draft
 from .guard import SafetyStop, trace, validate_sample
 from .ollama import number
@@ -158,11 +159,13 @@ class ResourceManager:
         if info.get("remote_host") or info.get("remote_model"):
             raise EngineError("Для теста доступны только локальные модели.")
         caps = info.get("capabilities")
+        if isinstance(body, PhotoDraft) and (not isinstance(caps, list) or "vision" not in caps):
+            raise EngineError("Ollama не подтвердила поддержку изображений (vision). Выберите другую локальную модель или опишите внешность вручную.")
         if isinstance(caps, list) and "completion" not in caps:
             raise EngineError("Выберите текстовую модель с поддержкой диалога.")
         if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
             raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
-        if (isinstance(body, Draft) or job.get("benchmark")) and isinstance(caps, list) and "thinking" in caps:
+        if (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
         return digest, size
 
@@ -194,11 +197,13 @@ class ResourceManager:
             raise EngineError("В Ollama уже загружена сторонняя модель. Завершите её работу перед тестом.")
         # Preliminary headroom for weights, context and scratch. Verify actual placement before sending text.
         needed = 0 if rows else (size + MIB - 1) // MIB + 512 + body.options.num_ctx // 8
+        if isinstance(body, PhotoDraft):
+            needed += 512  # Additional headroom for the image projector and visual tokens.
         metrics["warm"] = bool(rows)
         metrics["estimated_mib"] = needed
         # VRAM counters can lag behind process exit. Never lower the reserve.
         deadline = time.monotonic() + COMFY_MEMORY_WAIT
-        hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, Draft) else None
+        hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, (Draft, PhotoDraft)) else None
         while True:
             try:
                 await self.stable(needed, metrics, hint)
@@ -233,13 +238,22 @@ class ResourceManager:
             return
         job["phase"] = "generating"
         keep = self.engines.preferences.keep_alive
-        await ollama.chat(api, body.payload(keep), job, job["started"])
-        if isinstance(body, Draft):
-            body.preview(job)
+        # Keep unvalidated model output out of the public job and event stream.
+        if isinstance(body, PhotoDraft):
+            private = {"text": "", "metrics": metrics}
+            await ollama.chat(api, body.payload(keep), private, job["started"])
+            description = body.preview(private)
+        else:
+            await ollama.chat(api, body.payload(keep), job, job["started"])
+            if isinstance(body, Draft):
+                body.preview(job)
         await self.sample(metrics)
         if not keep:
             job["phase"] = "releasing"
             await self.release(api)
+
+        if isinstance(body, PhotoDraft) and not cancel.is_set():
+            job["appearance"] = description
 
     async def execute(self, job, body, cancel):
         """FIFO lock. Cancellation closes only this stream and waits for verified cleanup."""
@@ -277,7 +291,7 @@ class ResourceManager:
                     return
                 async with ollama.client() as api:
                     model = None
-                    if isinstance(body, Draft):
+                    if isinstance(body, (Draft, PhotoDraft)):
                         model = await self.prepare_prompt(api, body, job, cancel)
                         if cancel.is_set():
                             return

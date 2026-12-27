@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Download, ImagePlus, RotateCcw, UserRound, X } from 'lucide-react';
 import { API, blankCharacter, neutral, portrait, readDraft, request, traitLabels } from './api';
 import type { Character, State, Trait } from './api';
+import { DescribePhoto } from './appearance';
 import { importPersona, ModelFields, PersonaDirectory } from './persona';
 import type { Catalog, Directory, Persona, PersonaDetail } from './persona';
 
@@ -16,7 +17,8 @@ export function Heading({ title, subtitle }: { title: string; subtitle?: string 
   return <header className="view-heading"><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</header>;
 }
 
-export function CharacterEditor({ state, wizard, onSave, onBack, onReplace, refresh }: {
+export function CharacterEditor({ state, vision, wizard, onSave, onBack, onReplace, refresh }: {
+  vision: { enabled: boolean; selected?: string | null; refresh: () => void };
   state: State; wizard: boolean; onSave: (form: Character) => Promise<void>;
   onBack: () => void; onReplace: () => void; refresh: () => Promise<State>;
 }) {
@@ -128,6 +130,12 @@ export function CharacterEditor({ state, wizard, onSave, onBack, onReplace, refr
       onChange={event => update({ [key]: event.target.value })} /></label>;
   }
 
+  const describe = <DescribePhoto {...vision} current={form.appearance} disabled={pending}
+    apply={appearance => {
+      update({appearance, confirmed: false});
+      setNotice('Описание перенесено в анкету. Проверьте текст и сохраните персонажа.');
+    }}/>;
+
   const references = <section className="surface form-section">
     <h2>Локальные референсы</h2>
     <p className="muted">До 10 JPG, PNG или WebP, до 20 МБ каждый. Сохраняются на этом устройстве.</p>
@@ -210,6 +218,7 @@ export function CharacterEditor({ state, wizard, onSave, onBack, onReplace, refr
               .map(field => renderField(field as keyof typeof fields))}
             {!wizard && advanced && <label>Краткое описание<textarea rows={2} maxLength={4000} value={advanced.description} onChange={event => updateAdvanced({ description: event.target.value })} /></label>}
           </div>
+          {wizard && describe}
         </section>
         {wizard && mode !== 'manual' && references}
         {!wizard && advanced && <section className="surface form-section">
@@ -243,7 +252,8 @@ export function CharacterEditor({ state, wizard, onSave, onBack, onReplace, refr
               {form.references.map((id, index) => <option key={id} value={id}>Референс {index + 1}</option>)}
             </select></label>
           </div>
-          <label>Appearance Prompt<textarea rows={5} maxLength={4000} value={form.appearance} onChange={event => update({ appearance: event.target.value })} /></label>
+          {describe}
+          <label>Внешность · Appearance Prompt<textarea rows={5} maxLength={4000} value={form.appearance} onChange={event => update({ appearance: event.target.value })} /></label>
           <label>Visual Style Prompt<textarea rows={4} maxLength={4000} value={form.style} onChange={event => update({ style: event.target.value })} /></label>
           {!!advanced.reference_images.length && <p className="muted fine">Пути из JSON: {advanced.reference_images.join(', ')}. Для предпросмотра добавьте фото ниже.</p>}
         </section>

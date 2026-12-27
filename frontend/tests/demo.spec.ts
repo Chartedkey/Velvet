@@ -852,3 +852,100 @@ test('image model wizard checks missing files and preserves the scene and existi
   expect(notes).toEqual({});
   expect(runs).toBe(0);
 });
+
+test('appearance library edits a local vision draft and reuses a different persona without switching chat', async ({page}) => {
+  const vision = 'fixture:vision';
+  const output = 'Серые глаза, пушистые рыжие волосы.';
+  const edited = 'Серые глаза, рыжие волосы.';
+  const input = {name:'fictional.webp', mimeType:'image/webp', buffer:await readFile('public/portrait.webp')};
+  let requests = 0;
+  await page.route('**/api/v1/lab', route => route.fulfill({ json:{
+    enabled:true, preferences:{keep_alive:900, selection:vision}, state:'idle', queue:[], owned:{}, ram_total:65536,
+    ram_free:45000, cpu:7, disk_free:270000, vram_reserve:1024, ram_reserve:8192,
+    gpu:{source:'nvml', total:12288, free:10240, name:'GPU · тест'},
+  }}));
+  await page.route('**/api/v1/lab/appearance', route => {
+    requests++;
+    const req = route.request().postDataJSON();
+    expect(req.model).toBe(vision);
+    expect(req.consent).toBe(true);
+    expect(req.crop.side).toBeGreaterThan(32);
+    expect(req.data).toBe(input.buffer.toString('base64'));
+    return route.fulfill({json:{id:'face'}});
+  });
+  await page.route('**/api/v1/lab/jobs/face/events', route => route.fulfill({
+    contentType:'text/event-stream',
+    body:'data: ' + JSON.stringify({status:'completed', phase:'completed', appearance:output}) + '\n\n',
+  }));
+  await page.route('**/api/v1/lab/jobs/face', route => route.fulfill({json:{}}));
+  await page.route('**/api/v1/lab/images', route => route.fulfill({json:{
+    models:{}, groups:[], constraints:{seed:{type:'int',min:0,max:10000,step:1}},
+    profiles:{anima:{label:'Anima',style:'tags',slots:{diffusion_model:'Diffusion_Models'},defaults:{seed:0}}},
+  }}));
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await expect(page.getByRole('heading',{name:'Алиса',exact:true})).toBeVisible();
+  await nav(page, 'Профиль');
+  const profile = page.getByLabel('Активный персонаж');
+  const original = await profile.inputValue();
+  await page.getByLabel('Разделы профиля').getByRole('button',{name:'Внешность'}).click();
+  const field = page.getByLabel('Appearance Prompt');
+  const before = await field.inputValue();
+  await page.getByRole('button',{name:'Описать по фото'}).click();
+  const photo = page.getByRole('dialog',{name:'Описать по фото'});
+  const file = photo.getByLabel('Фото для описания');
+  await expect(file).toBeDisabled();
+  await photo.getByRole('checkbox').check();
+  await file.setInputFiles(input);
+  await photo.getByRole('group',{name:/Область лица/}).press('ArrowRight');
+  await page.screenshot({path:'../docs/screenshots/vision-crop.png',animations:'disabled'});
+  await photo.getByRole('button',{name:'Получить описание'}).click();
+  await expect(photo.getByRole('textbox')).toHaveValue(output);
+  await expect(field).toHaveValue(before);
+  await photo.getByRole('textbox').fill(edited);
+  page.once('dialog', dialog => dialog.accept());
+  await photo.getByRole('button',{name:'Перенести в анкету'}).click();
+  await expect(field).toHaveValue(edited);
+  const save = page.getByRole('button',{name:'Сохранить персонажа'});
+  await expect(save).toBeDisabled();
+  await page.getByLabel('Подтверждаю изменения ключевых полей профиля').check();
+  await save.click();
+  await expect(page.getByText('Профиль сохранён.')).toBeVisible();
+  await page.getByRole('button',{name:'Дублировать'}).click();
+  await expect(profile.locator('option:checked')).toHaveText('Алиса (копия)');
+  const copy = await profile.inputValue();
+  await page.getByLabel('Разделы профиля').getByRole('button',{name:'Внешность'}).click();
+  const long = 'Тёмные волосы. '.repeat(60);
+  await field.fill(long);
+  await page.getByLabel('Подтверждаю изменения ключевых полей профиля').check();
+  await save.click();
+  await expect(page.getByText('Профиль сохранён.')).toBeVisible();
+  await nav(page,'Тестирование ИИ');
+  const area = page.locator('.lab');
+  await area.getByRole('button',{name:'Изображения',exact:true}).click();
+  await area.getByLabel('Помощник промтов').check();
+  const open = area.getByRole('button',{name:'Библиотека внешности'});
+  await open.click();
+  const library = page.getByRole('dialog',{name:'Библиотека внешности'});
+  const pick = library.getByRole('combobox');
+  await pick.selectOption(copy);
+  await expect(library.getByRole('textbox')).toHaveValue(long);
+  const apply = library.getByRole('button',{name:'Подставить внешность'});
+  await expect(apply).toBeDisabled();
+  await pick.selectOption(original);
+  await expect(library.getByRole('textbox')).toHaveValue(edited);
+  await page.setViewportSize({width:390,height:800});
+  expect(await library.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({path:'../docs/screenshots/appearance-picker.png',animations:'disabled'});
+  await library.getByRole('textbox').fill('Серые глаза, коса.');
+  await apply.click();
+  await page.setViewportSize({width:1440,height:900});
+  await expect(area.getByLabel(/Внешность персонажа/)).toHaveValue('Серые глаза, коса.');
+  await open.click();
+  await pick.selectOption(original);
+  await expect(library.getByRole('textbox')).toHaveValue(edited);
+  await library.getByRole('button',{name:'Закрыть'}).click();
+  await nav(page,'Профиль');
+  await expect(profile).toHaveValue(copy);
+  expect(requests).toBe(1);
+});

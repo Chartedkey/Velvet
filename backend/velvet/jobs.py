@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .ai_lab.appearance import PhotoDraft
 from .ai_lab.assistant import Draft
 from .ai_lab.comfy import ImageTest
 from .ai_lab.performance import Benchmark, image_report, measurement, reason
@@ -53,7 +54,7 @@ class Jobs:
             if key not in self.cancels and len(self.tests) >= 12:
                 del self.tests[key]
         key = uuid4().hex
-        kinds = {ImageTest: "image", Draft: "prompt", Benchmark: "benchmark"}
+        kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", Benchmark: "benchmark"}
         job = self.tests[key] = {
             "id": key, "kind": kinds.get(type(body), "text"),
             "status": "queued", "phase": "queued", "text": "",
@@ -96,6 +97,8 @@ class Jobs:
                        else f"Нет корректного ответа {engine}. Проверьте локальный API и модель.")
         finally:
             job["metrics"]["total_ms"] = round((time.monotonic() - job.get("started", job["created"])) * 1000)
+            if isinstance(body, PhotoDraft) and job["status"] != "completed":
+                job.pop("appearance", None)
             if isinstance(body, Draft):
                 job["text"] = ""
             job["phase"] = job["status"]

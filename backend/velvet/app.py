@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import io
@@ -18,6 +19,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from .ai_lab import image_graphs, model_inspector, model_notes, prompts
+from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
@@ -122,6 +124,10 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             cookie = request.cookies.get("velvet_session", "")
             if not secrets.compare_digest(cookie, token):
                 return JSONResponse({"code": "session", "message": "Обновите локальную сессию."}, 401)
+        if request.method == "POST" and request.url.path == prefix + "/lab/appearance":
+            length = request.headers.get("content-length", "")
+            if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 11 * 1024**2:
+                return JSONResponse({"code": "size", "message": "Выберите одно фото до 8 МиБ."}, 413)
         if request.method == "POST" and request.url.path == prefix + "/lab/images":
             length = request.headers.get("content-length", "")
             if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 23 * 1024**2:
@@ -609,6 +615,23 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             return {"id": app.state.jobs.submit_test(body)}
         except EngineError as error:
             fail("test", str(error), 409)
+
+    @app.get(prefix + "/lab/appearances")
+    def list_appearances():
+        with app.state.engine.connect() as connection:
+            return {"items": [{"id": item.id, "name": item.name, "appearance": item.appearance_prompt}
+                              for item in PersonaStore(connection=connection).list()]}
+
+    @app.post(prefix + "/lab/appearance")
+    async def lab_appearance(body: AppearanceRequest):
+        image_manager()
+        try:
+            prepared = await asyncio.to_thread(body.prepare)
+            return {"id": app.state.jobs.submit_test(prepared)}
+        except EngineError as error:
+            fail("appearance", str(error), 409)
+        except ValueError:
+            fail("appearance", "Проверьте название локальной модели и выделенную область.", 422)
 
     @app.post(prefix + "/lab/prompt")
     async def lab_prompt(body: PromptRequest):

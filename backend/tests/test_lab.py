@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, PngImagePlugin
 
 from velvet import engines
 from velvet.ai_lab import resource, telemetry
@@ -52,7 +55,7 @@ def lab(tmp_path, monkeypatch):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             s.requests.append((self.path, body))
             if self.path == "/api/show":
-                return self.send({"capabilities": ["completion", "thinking"]})
+                return self.send(getattr(s, "show", {"capabilities": ["completion", "thinking"]}))
             if self.path == "/api/generate":
                 if s.error == "delayed" and body["keep_alive"]:
                     s.ready.set()
@@ -401,4 +404,87 @@ def test_prompt_reserve_stays_strict_after_comfy_shutdown(lab, comfy_process, mo
     result = finish(lab, submit_prompt(lab))
     assert comfy_process.is_set() and result["reason"] == "preflight"
     assert "6144" in result["error"] and "контекст" not in result["error"]
+    assert not lab.loaded
+
+
+def photo():
+    pixels = Image.new("RGB", (96, 64), "red")
+    pixels.paste((0, 0, 255), (32, 0, 96, 64))
+    meta = PngImagePlugin.PngInfo()
+    meta.add_text("comment", "sensitive metadata")
+    raw = io.BytesIO()
+    pixels.save(raw, "PNG", pnginfo=meta)
+    return {"model": MODEL, "consent": True, "crop": {"x": 32, "y": 0, "side": 64},
+            "data": base64.b64encode(raw.getvalue()).decode()}
+
+
+def submit_photo(lab):
+    res = lab.client.post(LAB + "/appearance", json=photo())
+    assert res.status_code == 200
+    return LAB + "/jobs/" + res.json()["id"]
+
+
+def test_local_appearance(lab, comfy_process, tmp_path):
+    lab.show = {"capabilities": ["completion", "thinking", "vision"]}
+    lab.reply = json.dumps({"appearance": "Карие глаза, тёмные волосы."})
+    assert lab.client.post("/api/v1/demo").is_success
+    library = LAB + "/appearances"
+    before = lab.client.get(library).json()["items"]
+    assert len(before) == 1 and set(before[0]) == {"id", "name", "appearance"}
+    job = submit_photo(lab)
+    result = finish(lab, job)
+    assert result["status"] == "completed" and result["kind"] == "appearance"
+    assert result["appearance"] == "Карие глаза, тёмные волосы." and not result["text"]
+    assert comfy_process.is_set() and result["comfy_stopped"]
+    assert lab.client.get(library).json()["items"] == before
+    chat, = [body for path, body in lab.requests if path == "/api/chat"]
+    assert not chat["think"] and chat["format"]["required"] == ["appearance"]
+    assert len(chat["messages"]) == 2 and chat["messages"][-1]["role"] == "user"
+    image, = chat["messages"][-1]["images"]
+    assert image != photo()["data"] and image not in json.dumps(result)
+    with Image.open(io.BytesIO(base64.b64decode(image))) as pixels:
+        assert pixels.size == (512, 512) and not pixels.info
+        assert pixels.getextrema() == ((0, 0), (0, 0), (255, 255))
+    assert not list(tmp_path.rglob("*.png"))
+    assert lab.client.delete(job).is_success
+
+
+@pytest.mark.parametrize("show", [{}, {"capabilities": ["completion"]},
+                                   {"capabilities": ["completion", "vision"], "remote_host": "example.test"}])
+def test_appearance_checks_local_vision_before_stop(lab, comfy_process, show):
+    lab.show = show
+    result = finish(lab, submit_photo(lab))
+    assert result["status"] == "failed" and not comfy_process.is_set()
+    assert not any(path in ("/api/chat", "/api/generate") for path, _ in lab.requests)
+
+
+def test_appearance_rejects_bad_input(lab):
+    for update in ({"consent": False}, {"data": "%%%%"}, {"crop": {"x": 33, "y": 0, "side": 64}},
+                   {"crop": None}, {"model": MODEL, "system": "unexpected"}):
+        response = lab.client.post(LAB + "/appearance", json={**photo(), **update})
+        assert response.status_code in (409, 422)
+        assert photo()["data"] not in response.text
+    assert not lab.requests
+
+
+@pytest.mark.parametrize("reply", ["", "not JSON", '{"appearance":""}', '{"appearance": "ok", "extra": 0}',
+                                   json.dumps({"appearance": "a" * 801})])
+def test_appearance_no_partial_draft_on_error(lab, reply):
+    lab.show = {"capabilities": ["completion", "vision"]}
+    lab.reply = reply
+    result = finish(lab, submit_photo(lab))
+    assert result["status"] == "failed" and "appearance" not in result and not result["text"]
+    assert not lab.loaded
+
+
+def test_appearance_cancel_hides_partial_output(lab):
+    lab.show = {"capabilities": ["completion", "vision"]}
+    lab.resume.clear()
+    url = submit_photo(lab)
+    assert lab.ready.wait(3)
+    assert lab.client.get(url).json()["text"] == ""
+    assert lab.client.post(url + "/cancel").is_success
+    lab.resume.set()
+    result = finish(lab, url)
+    assert result["status"] == "cancelled" and "appearance" not in result and not result["text"]
     assert not lab.loaded

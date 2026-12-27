@@ -56,7 +56,7 @@ export function FaceCrop({ photo, crop, set, disabled, target }: {
     </div>
     <div className="face-controls">
       <div className="face-preview">
-        <img src={photo.url} alt={target ? 'Лицо для обработки' : 'Область для IP-Adapter'} style={{width:width/side*100+'%',
+        <img src={photo.url} alt={target ? 'Лицо для обработки' : 'Выделенная область лица'} style={{width:width/side*100+'%',
           left:-x/side*100+'%', top:-y/side*100+'%'}}/>
       </div>
       <label>{target ? 'Размер овала' : 'Размер рамки'} · {side} пикс.

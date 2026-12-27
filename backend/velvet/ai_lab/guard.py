@@ -80,6 +80,9 @@ def trace(job, sample):
         metrics["min_free"] = min(metrics.get("min_free", gpu["free"]), gpu["free"])
         metrics["vram_total"] = gpu["total"]
         if job["phase"] == "rendering":
+            if "pass_name" in job:
+                key = "peak_" + job["pass_name"] + "_vram"
+                metrics[key] = max(metrics.get(key, 0), gpu["total"] - gpu["free"])
             stage = {"KSampler": "sample", "VAEDecode": "decode", "VAEDecodeTiled": "decode",
                      "CLIPTextEncode": "encode", "IPAdapterAdvanced": "face", "CLIPVisionLoader": "face",
                      "IPAdapterModelLoader": "face"}.get(job.get("node"))

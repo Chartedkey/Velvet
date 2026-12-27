@@ -480,9 +480,13 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await page.route('**/api/v1/lab/jobs/preview/events', route => route.fulfill({
     contentType: 'text/event-stream',
     body: 'data: ' + JSON.stringify({ id: 'preview', image: 'preview.png', status: 'completed', phase: 'completed',
+      ...(submissions.length === 5 ? {original:'original',detected_crop:{x:140,y:65,side:300}} : {}),
       metrics: { total_ms: 3200, peak_vram: 8000, peak_ram: 24000 } }) + '\n\n',
   }));
   await page.route('**/api/v1/lab/jobs/preview', route => route.fulfill({ json: {} }));
+  await page.route('**/api/v1/lab/images/original', async route => route.fulfill({
+    contentType: 'image/webp', body: await readFile('public/portrait.webp'),
+  }));
   await page.route('**/api/v1/lab/images/preview', async route => route.fulfill({
     contentType: 'image/webp', body: await readFile('public/portrait.webp'),
   }));
@@ -605,6 +609,31 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   expect(submissions[3]).toMatchObject({reference:{mode:'face', strength:70, crop:{x:1,y:1,side:240}},
     params:{seed:76, positive:'A green forest at dawn.'}});
   await expect(image.getByText(/Лицо · IP-Adapter 70/)).toBeVisible();
+  await image.getByLabel('Обработка лица').selectOption('auto');
+  await image.getByLabel('Промт для лица').fill('Friendly smile');
+  await image.getByText('Создать сцену и обработать лицо').click();
+  await expect(image.getByAltText('Сцена до обработки лица')).toBeVisible();
+  await expect(image.getByAltText('Лицо после обработки')).toBeVisible();
+  expect(submissions[4]).toMatchObject({reference:{strength:25},params:{positive:'A green forest at dawn.'},
+    detail:{strength:80,denoise:40,resolution:768,prompt:'Friendly smile'}});
+  await image.getByText('Обработать лицо на этом кадре').click();
+  await expect(image.getByLabel('Размер овала')).toHaveValue('300');
+  await image.getByLabel('Размер овала').fill('240');
+  await image.getByLabel('Влияние на лицо').fill('75');
+  await image.getByLabel('Размер фрагмента').selectOption('512');
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({width:1440,height:900});
+  await image.getByRole('button',{name:'Обработать лицо',exact:true}).click();
+  await expect.poll(() => submissions.length).toBe(6);
+  expect(submissions[5]).toMatchObject({params:{seed:76,positive:'Friendly smile'},
+    detail:{strength:75,resolution:512,scene:{crop:{x:170,y:95,side:240},data:expect.any(String)}}});
+  await image.getByText('Убрать сцену',{exact:true}).click();
+  await expect(image.getByRole('button',{name:'Обработать лицо',exact:true})).toBeDisabled();
+  await image.getByLabel('Файл готовой сцены').setInputFiles('public/portrait.webp');
+  await expect(image.getByRole('button',{name:'Обработать лицо',exact:true})).toBeEnabled();
+  await image.getByLabel('Обработка лица').selectOption('single');
+  await expect(image.getByLabel('Влияние лица')).toHaveValue('70');
   await image.getByRole('button',{name:'Убрать',exact:true}).click();
   await expect(image.getByAltText('Кадрирование референса')).toHaveCount(0);
   await image.getByText('Взять последний результат').click();

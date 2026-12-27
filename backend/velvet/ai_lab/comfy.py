@@ -17,12 +17,13 @@ from ..engine_archive import check_space
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, EngineError, managed_dir
-from . import face
+from . import detail, face
+from .detail import Detail
 from .config import StrictModel
 from .diagnostics import execution_error
 from .reference import Reference, normalize, temporary_input
 from .guard import ImageGuard, SafetyStop
-from .image_graphs import Binding, address, build, check_nodes, configure_run, library, verify_components
+from .image_graphs import Binding, address, build, check_nodes, configure_run, library, validate_links, verify_components
 from .ollama import MemoryLimit
 from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE
 
@@ -37,6 +38,7 @@ class ImageTest(StrictModel):
     params: dict[str, object]
     allow_ram: StrictBool = False
     reference: Reference | None = None
+    detail: Detail | None = None
     tiled_vae: StrictBool = False
     cpu_encoder: StrictBool = False
     bf16: StrictBool = False
@@ -46,6 +48,8 @@ class ImageTest(StrictModel):
         profile = self.binding.profile
         if self.reference and profile != "illustrious":
             raise ValueError("Reference needs an SDXL checkpoint")
+        if self.detail and (not self.reference or self.reference.mode != "face" or not self.detail.prompt.strip()):
+            raise ValueError("Detail pass needs a face reference and a prompt")
         if self.cpu_encoder and (not self.allow_ram or profile not in ("moss", "krea2", "krea2_turbo", "anima")):
             raise ValueError("CPU encoder needs split components and RAM permission")
         if self.bf16 and (not self.allow_ram or profile not in ("krea2", "krea2_turbo")):
@@ -301,6 +305,12 @@ class ImageRun:
         await self.verify_owner()
         return await request(api, "/view", params={"filename": image["filename"], "type": "temp"})
 
+    def elapsed(self, key, start):
+        metrics = self.job["metrics"]
+        elapsed = round((time.monotonic() - start) * 1000)
+        metrics[key] = metrics.get(key, 0) + elapsed
+        return elapsed
+
     async def submit(self, api, graph, output):
         await self.verify_owner()
         await vacant(api)
@@ -338,7 +348,9 @@ class ImageRun:
             raise
         finally:
             end = time.monotonic()
-            self.job["metrics"]["graph_ms"] = round((end - start) * 1000)
+            ms = self.elapsed("graph_ms", start)
+            if "pass_name" in self.job:
+                self.job["metrics"][self.job["pass_name"] + "_ms"] = ms
             self.job.pop("warning", None)
             tracking.cancel()
             await asyncio.gather(tracking, return_exceptions=True)
@@ -346,16 +358,59 @@ class ImageRun:
                 try:
                     await self.cleanup(api)
                 finally:
-                    self.job["metrics"]["release_ms"] = round((time.monotonic() - end) * 1000)
+                    self.elapsed("release_ms", end)
 
     async def run(self):
+        job, body, storage = self.job, self.body, self.manager.storage
+        settings = body.detail
+        await asyncio.to_thread(prepare_disk, storage, job["id"])
+        if settings and settings.scene:
+            job["phase"] = "preparing_patch"
+            patch = await asyncio.to_thread(detail.prepare, settings.scene.data, settings)
+            job["report"]["parameters"].update(width=patch.scene.width, height=patch.scene.height)
+        else:
+            if settings:
+                job["pass_name"] = "scene"
+            data, size = await self.render()
+            if not data or self.cancel.is_set():
+                return
+            key = uuid4().hex if settings else job["id"]
+            await asyncio.to_thread(store_png, storage, key, data, size)
+            if not settings:
+                job["image"] = key + ".png"
+                return
+            job["original"] = key
+            job["phase"] = "detecting"
+            self.rm.state = "running"
+            if self.cancel.is_set():
+                return
+            patch = await asyncio.to_thread(detail.prepare, data, settings, size)
+            job["detected_crop"] = patch.crop.model_dump()
+            await asyncio.to_thread(prepare_disk, storage, job["id"])
+        if self.cancel.is_set():
+            return
+        # The next graph has its own queue identity, guard and confirmed unload.
+        job["pass_name"] = "detail"
+        job.pop("steps", None)
+        job.pop("node", None)
+        second = ImageRun(self.rm, job, body, self.cancel)
+        data, _ = await second.render(patch)
+        if data and not self.cancel.is_set():
+            job["phase"] = "compositing"
+            merged = await asyncio.to_thread(patch.composite, data)
+            if not self.cancel.is_set():
+                await asyncio.to_thread(store_png, storage, job["id"], merged, patch.scene.size)
+                job["image"] = job["id"] + ".png"
+
+    async def render(self, patch=None):
         job, body = self.job, self.body
         job["phase"] = "checking"
         graph = build(body.binding, body.params)
         profile = library().profiles[body.binding.profile]
         dimensions = (address(graph, profile.allowed_params[key]) for key in ("width", "height"))
         size = tuple(node["inputs"][field] for node, field in dimensions)
-        await asyncio.to_thread(prepare_disk, self.manager.storage, job["id"])
+        if patch:
+            size = patch.size
         reference = await asyncio.to_thread(normalize, body.reference, size) if body.reference else None
         extra = {}
         if self.face_mode:
@@ -363,13 +418,13 @@ class ImageRun:
             await asyncio.to_thread(face.sources, self.manager.storage)
             extra = await asyncio.to_thread(face.verify_weights, self.manager.storage)
         if self.cancel.is_set():
-            return
+            return None, size
         async with client() as api:
             before = time.monotonic()
             await self.start(api)
-            job["metrics"]["engine_ms"] = round((time.monotonic() - before) * 1000)
+            self.elapsed("engine_ms", before)
             if self.cancel.is_set():
-                return
+                return None, size
             job["phase"] = "checking"
             catalog = await asyncio.to_thread(comfy_catalog, self.manager.storage, True)
             sizes = verify_components(body.binding, catalog)
@@ -379,28 +434,30 @@ class ImageRun:
                 needed += (extra[face.ADAPTER] + MIB - 1) // MIB
             if body.bf16:
                 ram += (sizes["diffusion_model"] + MIB - 1) // MIB
-            job["metrics"]["estimated_mib"] = needed
+            job["metrics"]["estimated_mib"] = max(needed, job["metrics"].get("estimated_mib", 0))
             sample = await self.rm.sample(job["metrics"])
             if sample["ram_free"] < ram + RAM_RESERVE:
                 raise SafetyStop("ram_limit", "Недостаточно RAM для загрузки комплекта с резервом 8 ГиБ.")
             await self.rm.stable(needed, job["metrics"], self.guard.hint, reserve=self.guard.policy.limit)
             self.baseline = sample["gpu"]["free"]
             start = time.monotonic()
-            with temporary_input(self.manager.storage, reference) as filename:
+            with (temporary_input(self.manager.storage, reference) as filename,
+                  temporary_input(self.manager.storage, patch.png if patch else None) as fragment):
                 configure_run(graph, body, filename)
+                if patch:
+                    detail.configure(graph, body.detail, fragment)
+                    validate_links(graph, profile.output, runtime=True)
                 nodes = {}
                 for kind in sorted({node["class_type"] for node in graph.values()}):
                     if self.cancel.is_set():
-                        return
+                        return None, size
                     nodes.update(await request(api, "/object_info/" + kind))
                     if kind.startswith("IPAdapter") and kind not in nodes:
                         raise EngineError("ComfyUI не загрузил IP-Adapter Plus. Проверьте совместимость расширения.")
                 check_nodes(graph, nodes)
                 data = await self.submit(api, graph, profile.output)
-            if data and not self.cancel.is_set():
-                await asyncio.to_thread(store_png, self.manager.storage, job["id"], data, size)
-                job["metrics"]["render_ms"] = round((time.monotonic() - start) * 1000)
-                job["image"] = job["id"] + ".png"
+            self.elapsed("render_ms", start)
+            return data, size
 
 
 def client():

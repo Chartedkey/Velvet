@@ -124,8 +124,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 return JSONResponse({"code": "session", "message": "Обновите локальную сессию."}, 401)
         if request.method == "POST" and request.url.path == prefix + "/lab/images":
             length = request.headers.get("content-length", "")
-            if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 12 * 1024**2:
-                return JSONResponse({"code": "size", "message": "Слишком большой запрос. Референс до 8 МиБ."}, 413)
+            if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 23 * 1024**2:
+                return JSONResponse({"code": "size", "message": "Слишком большой запрос. Референс и сцена до 8 МиБ каждый."}, 413)
         gate = app.state.update_gate
         mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"}
         if gate.draining:

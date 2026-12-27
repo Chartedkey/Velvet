@@ -7,12 +7,13 @@ export type Photo = { url: string; width: number; height: number };
 export type FaceFile = { name: string; ok: boolean; url: string };
 const limit = (value: number, max: number) => Math.round(Math.max(0, Math.min(value, max)));
 
-export function initialCrop({width, height}: Photo): Crop {
-  const side = Math.max(32, Math.round(Math.min(width, height) * 0.6));
+export function initialCrop({width, height}: Photo, target = false): Crop {
+  const side = Math.max(32, Math.round(Math.min(width, height) * (target ? 0.2 : 0.6)));
   return {x: Math.round((width - side) / 2), y: Math.round((height - side) / 6), side};
 }
 
-export function FaceCrop({ photo, crop, set, disabled }: {
+export function FaceCrop({ photo, crop, set, disabled, target }: {
+  target?: boolean;
   photo: Photo; crop: Crop; set: (crop: Crop) => void; disabled: boolean;
 }) {
   const {width, height} = photo;
@@ -45,29 +46,31 @@ export function FaceCrop({ photo, crop, set, disabled }: {
   }
   return <div className="face-editor">
     <div className="face-stage" role="group" tabIndex={disabled ? -1 : 0}
-      aria-label="Область лица. Перемещайте рамку стрелками или мышью" onKeyDown={keys}
+      aria-label={target ? 'Лицо на готовой сцене. Перемещайте овал стрелками или мышью' :
+        'Область лица. Перемещайте рамку стрелками или мышью'} onKeyDown={keys}
       onPointerDown={pointer} onPointerMove={pointer} onLostPointerCapture={() => {drag.current = null;}}
-      style={{width: 'min(100%, ' + 336 * width / height + 'px)'}}>
-      <img src={photo.url} draggable={false} alt="Исходный референс"/>
-      <span className="face-selection" style={{left:x/width*100+'%', top:y/height*100+'%',
+      style={{width: 'min(100%, ' + (target ? 440 : 336) * width / height + 'px)'}}>
+      <img src={photo.url} draggable={false} alt={target ? 'Готовая сцена' : 'Исходный референс'}/>
+      <span className={target ? 'face-selection face-oval' : 'face-selection'} style={{left:x/width*100+'%', top:y/height*100+'%',
         width:side/width*100+'%', height:side/height*100+'%'}}/>
     </div>
     <div className="face-controls">
       <div className="face-preview">
-        <img src={photo.url} alt="Область для IP-Adapter" style={{width:width/side*100+'%',
+        <img src={photo.url} alt={target ? 'Лицо для обработки' : 'Область для IP-Adapter'} style={{width:width/side*100+'%',
           left:-x/side*100+'%', top:-y/side*100+'%'}}/>
       </div>
-      <label>Размер рамки · {side} пикс.
+      <label>{target ? 'Размер овала' : 'Размер рамки'} · {side} пикс.
         <input type="range" min="32" max={max} value={side} disabled={disabled || max === 32}
           onChange={e => {
             const size = e.target.valueAsNumber;
             move(x + (side-size)/2, y + (side-size)/2, size);
           }}/>
       </label>
-      <button type="button" className="text-button" disabled={disabled} onClick={() => set(initialCrop(photo))}>
-        <RotateCcw size={14}/> Сбросить рамку
+      <button type="button" className="text-button" disabled={disabled} onClick={() => set(initialCrop(photo,target))}>
+        <RotateCcw size={14}/> {target ? 'Сбросить овал' : 'Сбросить рамку'}
       </button>
-      <small>Перетащите рамку на лицо. Оставьте внутри важные черты и уши, уберите одежду и фон.</small>
+      <small>{target ? 'Наведите овал на лицо. За его пределами пиксели сохранятся.' :
+        'Перетащите рамку на лицо. Оставьте внутри важные черты и уши, уберите одежду и фон.'}</small>
     </div>
   </div>;
 }

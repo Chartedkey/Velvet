@@ -88,7 +88,7 @@ def validate_links(graph, output, *, runtime=False):
     allowed = NODES
     if runtime:
         allowed = NODES | {"LoadImage", "VAEEncode", "VAEDecodeTiled", "ModelComputeDtype",
-                           "CLIPVisionLoader", "IPAdapterModelLoader", "IPAdapterAdvanced"}
+                           "CLIPVisionLoader", "IPAdapterModelLoader", "IPAdapterAdvanced", "SetLatentNoiseMask"}
     seen = set()
     visiting = set()
 

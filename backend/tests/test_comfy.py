@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from velvet import engines
-from velvet.ai_lab import comfy, face, resource
+from velvet.ai_lab import comfy, detail, face, resource
+from velvet.ai_lab.reference import Crop
 from velvet.app import create_app
 from velvet.engine_runtime import EngineManager
 from velvet.storage import Storage
@@ -40,6 +41,7 @@ NODE_TYPES = {
     "VAEEncode": ({"pixels": "IMAGE", "vae": "VAE"}, ["LATENT"]),
     "VAEDecodeTiled": ({"samples": "LATENT", "vae": "VAE", "tile_size": "INT", "overlap": "INT",
                        "temporal_size": "INT", "temporal_overlap": "INT"}, ["IMAGE"]),
+    "SetLatentNoiseMask": ({"samples": "LATENT", "mask": "MASK"}, ["LATENT"]),
     "IPAdapterModelLoader": ({"ipadapter_file": [face.ADAPTER]}, ["IPADAPTER"]),
     "CLIPVisionLoader": ({"clip_name": [face.VISION]}, ["CLIP_VISION"]),
     "IPAdapterAdvanced": ({"model": "MODEL", "clip_vision": "CLIP_VISION", "ipadapter": "IPADAPTER",
@@ -61,7 +63,7 @@ def payload(profile="anima"):
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
-    s = SimpleNamespace(action="", body=None, cancelled=False, started=Event(), events=[], owned=True, free=10500)
+    s = SimpleNamespace(action="", graphs=[], body=None, cancelled=False, started=Event(), events=[], owned=True, free=10500)
     png = io.BytesIO()
     Image.new("RGB", (256, 256)).save(png, "PNG")
     foreign = [1, "foreign", {}, {"client_id": "someone_else"}]
@@ -89,10 +91,15 @@ def lab(tmp_path, monkeypatch):
                     return self.send({})
                 if kind == "LoadImage":
                     refs = list((tmp_path / "Tests/ComfyInput").glob("*.png"))
-                    assert len(refs) == 1
-                    with Image.open(refs[0]) as ref:
-                        assert ref.size == ((224, 224) if s.manager.comfy_face else (256, 256))
-                    inputs, outputs = {"image": [refs[0].name]}, ["IMAGE", "MASK"]
+                    assert len(refs) in (1, 2)
+                    sizes = []
+                    for path in refs:
+                        with Image.open(path) as ref:
+                            sizes.append(ref.size)
+                    assert ((224, 224) if s.manager.comfy_face else (256, 256)) in sizes
+                    if len(refs) == 2:
+                        assert (512, 512) in sizes
+                    inputs, outputs = {"image": [p.name for p in refs]}, ["IMAGE", "MASK"]
                 else:
                     inputs, outputs = NODE_TYPES[kind]
                 required = {key: [value] for key, value in inputs.items()}
@@ -123,6 +130,8 @@ def lab(tmp_path, monkeypatch):
                                   "status": {"status_str": "success" if ok else "error", "completed": ok}}})
             if path == "/view":
                 s.events.append("view")
+                if "15" in s.body["prompt"]:
+                    return self.send(detail.encode(Image.new("RGB", (512, 512), "red")))
                 return self.send(png.getvalue())
             self.send({}, 404)
 
@@ -131,6 +140,13 @@ def lab(tmp_path, monkeypatch):
             s.events.append(path)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if path == "/prompt":
+                s.graphs.append(body)
+                if len(s.graphs) == 2:
+                    if s.action == "fail_detail":
+                        s.action = "fail"
+                    if s.action == "cancel_detail":
+                        s.action = "running"
+                        s.second_started.set()
                 s.body = body
                 s.row = [1, body["prompt_id"], body["prompt"], {"client_id": body["client_id"]}]
                 s.started.set()
@@ -366,4 +382,84 @@ def test_face_no_silent_fallback(lab, tmp_path, monkeypatch):
     assert lab.body["prompt"]["7"]["inputs"]["denoise"] == 1
     assert result["metrics"]["estimated_mib"] > 3200
     assert data not in json.dumps(result) and "crop" not in json.dumps(result)
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+
+
+def detail_request(lab, monkeypatch):
+    monkeypatch.setattr(face, "sources", lambda _: {})
+    monkeypatch.setattr(face, "verify_weights", lambda _: {name: size for name, (size, _) in face.WEIGHTS.items()})
+    lab.manager.comfy_face = True
+    photo = detail.encode(Image.new("RGB", (192, 192), "green"))
+    return {**payload("illustrious"), "reference": {"strength":25, "mode":"face",
+            "crop":{"x":0,"y":0,"side":120}, "data":base64.b64encode(photo).decode()},
+            "detail":{"resolution":512, "prompt":"local test prompt"}}
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual", "miss", "fail_detail"])
+def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
+    body = detail_request(lab, monkeypatch)
+    crop = Crop(x=50, y=50, side=80)
+    if mode == "manual":
+        scene = detail.encode(Image.new("RGB", (320, 160), "blue"))
+        body["detail"]["scene"] = {"data":base64.b64encode(scene).decode(), "crop":crop.model_dump()}
+    elif mode != "miss":
+        monkeypatch.setattr(detail, "detect", lambda _: crop)
+    lab.action = mode
+    result = finish(lab, submit(lab, body))
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+    expected = ["/prompt", "view", "/free"]
+    if mode == "auto":
+        expected *= 2
+    if mode == "fail_detail":
+        expected += ["/prompt", "/free"]
+    assert lab.events == expected
+    assert lab.rm.pending_image is None and lab.rm.state == "idle"
+    report = json.dumps(result["report"])
+    assert all(value not in report for value in ("local test prompt", "crop", "fixture", body["reference"]["data"]))
+    if mode != "manual":
+        original = lab.client.get(URL + "/" + result["original"])
+        assert original.status_code == 200 and result["original"] != result["id"]
+        assert Image.open(io.BytesIO(original.content)).getpixel((90, 90)) == (0, 0, 0)
+        first = lab.graphs[0]["prompt"]
+        assert first["4"]["inputs"]["text"] == TEXT and first["13"]["inputs"]["weight"] == .25
+    if mode in ("miss", "fail_detail"):
+        assert result["status"] == "failed" and "image" not in result
+        if mode == "miss":
+            assert "вручную" in result["error"]
+        return
+    assert result["status"] == "completed", result
+    assert len({g["prompt_id"] for g in lab.graphs}) == len(lab.graphs)
+    graph = lab.body["prompt"]
+    assert graph["13"]["inputs"]["weight"] == .8 and graph["4"]["inputs"]["text"] == "local test prompt"
+    assert graph["7"]["inputs"]["latent_image"] == ["15", 0] and graph["7"]["inputs"]["denoise"] == .4
+    assert graph["15"]["inputs"]["mask"] == ["14", 1]
+    assert graph["14"]["inputs"]["image"] != graph["10"]["inputs"]["image"]
+    assert result["metrics"]["graph_ms"] == result["metrics"]["detail_ms"] + result["metrics"].get("scene_ms", 0)
+    with Image.open(tmp_path / "Tests/Images" / result["image"]) as image:
+        assert image.size == ((320, 160) if mode == "manual" else (256, 256))
+        assert image.getpixel((90, 90)) == (255, 0, 0)
+        assert image.getpixel((0, 0)) == ((0, 0, 255) if mode == "manual" else (0, 0, 0))
+
+
+def test_invalid_scene_cannot_start_comfy(lab, monkeypatch):
+    body = detail_request(lab, monkeypatch)
+    body["detail"]["scene"] = {"data":body["reference"]["data"],"crop":{"x":170,"y":0,"side":100}}
+    result = finish(lab, submit(lab, body))
+    assert result["status"] == "failed" and "сцены" in result["error"] and not lab.events
+
+
+def test_cancel_only_detail_keeps_scene(lab, monkeypatch, tmp_path):
+    body = detail_request(lab, monkeypatch)
+    monkeypatch.setattr(detail, "detect", lambda _: Crop(x=50, y=50, side=80))
+    lab.action = "cancel_detail"
+    lab.second_started = Event()
+    job = submit(lab, body)
+    assert lab.second_started.wait(10)
+    assert lab.client.post(job + "/cancel").is_success
+    result = finish(lab, job)
+    assert result["status"] == "cancelled" and "image" not in result
+    assert lab.client.get(URL + "/" + result["original"]).status_code == 200
+    assert lab.events == ["/prompt", "view", "/free", "/prompt",
+                          "/api/jobs/" + lab.graphs[1]["prompt_id"] + "/cancel", "/free"]
+    assert lab.rm.pending_image is None and lab.rm.state == "idle"
     assert not list((tmp_path / "Tests/ComfyInput").iterdir())

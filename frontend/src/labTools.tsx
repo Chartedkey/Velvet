@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { API, request } from './api';
 
@@ -46,12 +46,18 @@ export function useRun<T extends Run>(refresh: () => void) {
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState<T>();
   const [error, setError] = useState('');
-  async function start(url: string, body: unknown) {
+  const onComplete = useRef<((result: T) => void) | undefined>(undefined);
+  function clear() {
+    if (pending || active) return;
+    setError(''); setResult(undefined); onComplete.current = undefined;
+  }
+  async function start(url: string, body: unknown, complete?: (result: T) => void) {
+    onComplete.current = complete;
     setPending(true); setCancelling(false); setError(''); setResult(undefined);
     try {
       const job = await request<{ id: string }>(url, 'POST', body);
       setActive(job.id); refresh();
-    } catch (e) { setError((e as Error).message); } finally { setPending(false); }
+    } catch (e) { onComplete.current = undefined; setError((e as Error).message); } finally { setPending(false); }
   }
   async function cancel() {
     if (!active || cancelling) return;
@@ -85,7 +91,7 @@ export function useRun<T extends Run>(refresh: () => void) {
         if (!closed && at === revision) accept(test);
       } catch {
         if (closed || at !== revision || ++failures < 2) return;
-        close(); setActive(''); setError('Нет связи. Проверьте очередь в «Обзоре».');
+        close(); onComplete.current = undefined; setActive(''); setError('Нет связи. Проверьте очередь в «Обзоре».');
       } finally { checking = false; if (!closed && at === revision) scheduleCheck(); }
     }
     function accept(test: T) {
@@ -94,6 +100,9 @@ export function useRun<T extends Run>(refresh: () => void) {
       setResult(test);
       if (['queued', 'running'].includes(test.status)) { scheduleCheck(); return; }
       close(); setActive(''); refresh();
+      const complete = onComplete.current;
+      onComplete.current = undefined;
+      if (test.status === 'completed') complete?.(test);
       if (test.error) setError(test.error);
       void request(url, 'DELETE').catch(() => {});
     }
@@ -102,7 +111,7 @@ export function useRun<T extends Run>(refresh: () => void) {
     scheduleCheck();
     return close;
   }, [active]);
-  return { active, pending, cancelling, busy: pending || !!active, start, cancel, result, error };
+  return { active, pending, cancelling, busy: pending || !!active, start, cancel, result, error, clear };
 }
 
 export function ModelSelect({ value, set, disabled, selected }: {

@@ -130,3 +130,34 @@ def test_benchmark_sequence_and_private_report(action, count):
     assert not any(x in json.dumps(report) for x in ("private", "secret", MODEL, "pine forest"))
     with pytest.raises(EngineError):
         Benchmark(model=MODEL, binding=b.binding).sequence()
+
+
+@pytest.mark.parametrize("changes", [{"profile": "anima"}, {"profile": "moss"}, {"style": "natural"},
+                                     {"mode": "translate"}, {"discussion": {"message": "Помоги"}}])
+def test_scene_weights_compatibility(changes):
+    fields = {"scene": "Главное — свет", "profile": "illustrious", "weights": True, "model": MODEL}
+    with pytest.raises(EngineError):
+        PromptRequest(**{**fields, **changes}).prepare()
+
+
+@pytest.mark.parametrize("phrases", [["extra"], ["fox"], ["blue dress", "dress"], ["red", "red"],
+                                     ["blue", "dress", "red", "green"], [""], "blue", [2], ["(dress:2)"]])
+def test_scene_invalid_weights(phrases):
+    draft = PromptRequest(scene="Обязательно платье", profile="illustrious", model=MODEL, weights=True).prepare()
+    job = {"metrics": {}, "text": json.dumps({"positive": "red fox, green fox, blue dress", "emphasis": phrases})}
+    with pytest.raises(EngineError):
+        draft.preview(job)
+    assert not job["text"] and "draft" not in job
+
+
+def test_scene_no_implicit_weights():
+    args = {"profile": "illustrious", "model": MODEL, "appearance": "Обязательно голубые глаза"}
+    assert not PromptRequest(**args, scene="Важно голубое платье").prepare().weights
+    assert not PromptRequest(**args, scene="Лиса на пляже", weights=True).prepare().weights
+    assert not PromptRequest(**args, scene="Не обязательно платье", weights=True).prepare().weights
+    draft = PromptRequest(**args, scene="ВАЖНО платье", weights=True).prepare()
+    assert draft.weights
+    job = {"metrics": {"limited": True}, "text": '{"positive":"dress","emphasis":["dress"]}'}
+    with pytest.raises(EngineError):
+        draft.preview(job)
+    assert not job["text"] and "draft" not in job

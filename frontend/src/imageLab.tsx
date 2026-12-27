@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileUp, Images, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
+import { Bookmark, Download, FileUp, Images, Library, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
 import type { Reading, Report } from './performance';
 import { detailParams, FaceComparison, readScene, type Detail } from './faceDetail';
 import type { Crop, FaceFile } from './faceCrop';
 import { ReferenceInput, strength, type Reference } from './reference';
+import { PromptLibrary, type PromptText } from './promptLibrary';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
 import { API, request } from './api';
@@ -59,6 +60,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const [usedModel, setUsedModel] = useState('');
   const [usedScene, setUsedScene] = useState<Detail['scene']>();
   const [usedSeed, setUsedSeed] = useState(0);
+  const [usedPrompt, setUsedPrompt] = useState<PromptText>();
+  const [library, setLibrary] = useState<'browse' | PromptText>();
+  const [pendingFace, setPendingFace] = useState<PromptText['face']>();
   const input = useRef<HTMLInputElement>(null);
   const profile = config?.profiles[profileId];
   const disabled = busy || image.busy || helper.run.busy;
@@ -95,11 +99,12 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
     const options = data.groups.find(g => g.directory === folder)?.files.filter(f => f.bytes && /\.safetensors$/i.test(f.name)) || [];
     return { key, options, file: options.find(f => f.name === files[key]) };
   });
-  const faceFiles = config.face_files ?? [];
   const faceMode = reference?.mode === 'face';
   const detail = faceMode && reference.detail.mode !== 'single' ? reference.detail : undefined;
   const manual = detail?.mode === 'manual';
-  const faceReady = !faceMode || (faceFiles.length === 3 && faceFiles.every(file => file.ok));
+  const plusFace = detail?.adapter === 'plus_face';
+  const faceFiles = (config.face_files ?? []).filter(file => !file.optional || plusFace);
+  const faceReady = !faceMode || (faceFiles.length === (plusFace ? 4 : 3) && faceFiles.every(file => file.ok));
   const ready = selected.every(row => row.file);
   const canSubmit = ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
     (manual ? !!detail.scene : !!prompt.trim() && helper.ready);
@@ -123,6 +128,31 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const allowBf16 = memory !== 'gpu' && ['krea2', 'krea2_turbo'].includes(profileId);
   const hasNegative = 'negative' in profile.defaults;
 
+  function snapshot(seed?: number): PromptText {
+    return {positive:prompt, negative:hasNegative ? negative : '', seed,
+      face:detail ? {prompt:detail.prompt, negative:detail.negative} : undefined};
+  }
+  function applyPrompt(text: PromptText) {
+    if ((prompt || negative || (text.face && reference)) &&
+        !window.confirm('Заменить текущие поля сохранённым промтом?' +
+          (text.seed !== undefined ? ' Будет также подставлен Seed ' + text.seed + '.' : ''))) return;
+    helper.setMode('original'); helper.setApplied(false);
+    setPrompt(text.positive); setNegative(text.negative);
+    if (text.seed !== undefined) setParams({...params, seed:text.seed});
+    setPendingFace(reference ? undefined : text.face);
+    if (reference && text.face) {
+      setReference({...reference, detail:{...reference.detail, prompt:text.face.prompt, negative:text.face.negative}});
+    }
+    setLibrary(undefined);
+    setNote('Промт подставлен.' + (text.face && !detail
+      ? ' Чтобы использовать текст для лица, выберите референс SDXL и режим «Лицо → Два прохода».' : ''));
+  }
+  function changeReference(next?: Reference) {
+    if (next && pendingFace) {
+      setReference({...next, detail:{...next.detail, prompt:pendingFace.prompt, negative:pendingFace.negative}});
+      setPendingFace(undefined);
+    } else setReference(next);
+  }
   async function save(models: Models, id: string) {
     await request(endpoint, 'PUT', { models });
     await load(id);
@@ -146,10 +176,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   function submit() {
     const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
     setError(''); setNote(''); setUsedSeed(seed);
+    setUsedPrompt(manual ? undefined : snapshot(seed));
     setUsedScene(manual ? detail.scene : undefined);
     setUsedModel([nameOf(binding), profile?.label, tags ? 'Теги' : 'Связное описание',
       detail ? (manual ? 'Готовая сцена' : 'Сцена ' + detail.sceneStrength + ' %') + ' · Лицо ' + detail.strength + ' %' :
-        reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', tiled && 'VAE по частям',
+        reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', plusFace && 'Plus Face', tiled && 'VAE по частям',
       allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
     void image.start(endpoint, { binding, allow_ram: memory !== 'gpu',
       ...(reference && profileId === 'illustrious' ? { reference: {
@@ -191,12 +222,19 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           {hasNegative ? <label>Негативный промт<textarea rows={2} maxLength={4096} placeholder="Необязательно"
             disabled={disabled} value={negative} onChange={e => setNegative(e.target.value)}/></label>
             : <span className="fine muted">В этом графе CFG равен 1. Негативный промт отключён.</span>}
-          {!manual && <button type="button" className="text-button" disabled={disabled} onClick={() =>
-            setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
-              : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>}
+          {!manual && <div className="reference-actions">
+            <button type="button" className="button subtle small" disabled={disabled}
+              onClick={() => setLibrary('browse')}><Library size={15}/>Мои промты</button>
+            <button type="button" className="button subtle small" disabled={disabled || !prompt.trim() || (!!detail && !detail.prompt.trim())}
+              onClick={() => setLibrary(snapshot(params.seed === '' ? undefined : Number(params.seed)))}>
+              <Bookmark size={15}/>Сохранить промт</button>
+            <button type="button" className="text-button" disabled={disabled} onClick={() =>
+              setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
+                : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>
+          </div>}
           {profileId === 'illustrious'
-            ? <ReferenceInput value={reference} set={setReference} width={Number(params.width)}
-              height={Number(params.height)} resultUrl={resultUrl}
+            ? <ReferenceInput value={reference} set={changeReference} width={Number(params.width)}
+              height={Number(params.height)} resultUrl={resultUrl || originalUrl}
               files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
               busy={setBusy} disabled={disabled}/>
             : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>}
@@ -229,14 +267,15 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           </details>
           {alert}
           {image.error && <div role="alert" className="lab-alert">{image.error}</div>}
-          {active ? <button className="button subtle" type="button" disabled={busy}
+          {plusFace && !faceReady && <small className="lab-alert">Проверьте файлы в разделе компонентов IP-Adapter выше.</small>}
+          {active ? <button className="button subtle" type="button" disabled={busy || image.cancelling}
             onClick={() => void image.cancel()}>
-            <Square size={15}/>Остановить генерацию</button>
+            <Square size={15}/>{image.cancelling ? 'Останавливаем генерацию…' : 'Остановить генерацию'}</button>
             : <button className="button primary" disabled={!canSubmit}>
               <Sparkles size={16}/>{manual ? 'Обработать лицо' : detail ? 'Создать сцену и обработать лицо' : 'Создать изображение'}</button>}
         </section>
         <section className="surface image-result">
-          {active && result?.pass_name && <strong>{result.pass_name === 'scene' ? '1 · Сцена' : 'Обработка лица'}</strong>}
+          {active && result?.pass_name && <strong>{result.pass_name === 'scene' ? '1 · Сцена' : originalUrl ? '2 · Лицо' : 'Обработка лица'}</strong>}
           <h2>{result ? stages[result.phase] || result.phase : active ? 'Ожидание' : 'Результат теста'}</h2>
           {result && <small>{usedModel}</small>}
           {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
@@ -254,6 +293,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             <FaceComparison before={originalUrl} after={resultUrl} crop={result.detected_crop}/>}
           {originalUrl && result && <div className="original-scene">
             <strong>Исходная сцена сохранена</strong>
+            <small>Seed {usedSeed} · Tests\Images\{result.original}.png</small>
             <a href={originalUrl} download={result.original + '.png'}>
               <img src={originalUrl} alt="Сцена до обработки лица"/>
               <span><Download size={15}/> Скачать исходный PNG</span>
@@ -265,6 +305,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
           {!active && result && <button type="button" className="text-button" disabled={disabled}
             onClick={() => setParams({...params, seed: usedSeed})}>Подставить Seed результата</button>}
+          {repeatUrl && usedPrompt && <button type="button" className="button subtle" disabled={busy}
+            onClick={() => setLibrary(usedPrompt)}><Bookmark size={16}/>Сохранить промт результата</button>}
           {!active && result?.report && <ReportExport report={result.report}/>}
         </section>
       </div>
@@ -311,5 +353,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
         <small className="muted">Сохраняются название, формат, размещение весов и параметры. Тексты промтов и случайный Seed не записываются.</small>
       </section>
     </form>
+    {library && <PromptLibrary draft={library === 'browse' ? undefined : library} hasNegative={hasNegative}
+      apply={applyPrompt} close={message => {setLibrary(undefined); if (message) setNote(message);}}/>}
   </div>;
 }

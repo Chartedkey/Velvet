@@ -1,9 +1,9 @@
 export const API = '/api/v1';
 
-export async function request<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function request<T = unknown>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const form = body instanceof FormData;
   const response = await fetch(API + path, {
-    method,
+    method, signal,
     headers: body && !form ? { 'Content-Type': 'application/json' } : {},
     body: form ? body : body ? JSON.stringify(body) : undefined,
   });

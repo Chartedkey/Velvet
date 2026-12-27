@@ -43,43 +43,66 @@ export type Run = { status: string; phase: string; error?: string };
 export function useRun<T extends Run>(refresh: () => void) {
   const [active, setActive] = useState('');
   const [pending, setPending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState<T>();
   const [error, setError] = useState('');
   async function start(url: string, body: unknown) {
-    setPending(true); setError(''); setResult(undefined);
+    setPending(true); setCancelling(false); setError(''); setResult(undefined);
     try {
       const job = await request<{ id: string }>(url, 'POST', body);
       setActive(job.id); refresh();
     } catch (e) { setError((e as Error).message); } finally { setPending(false); }
   }
   async function cancel() {
-    try { await request('/lab/jobs/' + active + '/cancel', 'POST'); }
-    catch (e) { setError((e as Error).message); }
+    if (!active || cancelling) return;
+    setCancelling(true);
+    try { await request('/lab/jobs/' + active + '/cancel', 'POST', undefined, AbortSignal.timeout(6000)); }
+    catch (e) { setCancelling(false); setError((e as Error).message); }
   }
   useEffect(() => {
     if (!active) return;
     let closed = false;
     const url = '/lab/jobs/' + active;
     const stream = new EventSource(API + url + '/events');
+    let timer: number;
+    let revision = 0;
+    let checking = false;
+    let failures = 0;
+    function close() {
+      closed = true; window.clearTimeout(timer); stream.close();
+    }
+    function scheduleCheck() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(check, 3000);
+    }
+    // A stream may stay open without delivering the last event. Read the same job, never resubmit.
+    async function check() {
+      if (closed || checking) return;
+      checking = true;
+      const at = revision;
+      try {
+        const test = await request<T>(url, 'GET', undefined, AbortSignal.timeout(6000));
+        if (!closed && at === revision) accept(test);
+      } catch {
+        if (closed || at !== revision || ++failures < 2) return;
+        close(); setActive(''); setError('Нет связи. Проверьте очередь в «Обзоре».');
+      } finally { checking = false; if (!closed && at === revision) scheduleCheck(); }
+    }
     function accept(test: T) {
       if (closed) return;
+      revision++; failures = 0;
       setResult(test);
-      if (['queued', 'running'].includes(test.status)) return;
-      stream.close(); closed = true; setActive(''); refresh();
+      if (['queued', 'running'].includes(test.status)) { scheduleCheck(); return; }
+      close(); setActive(''); refresh();
       if (test.error) setError(test.error);
       void request(url, 'DELETE').catch(() => {});
     }
     stream.onmessage = event => accept(JSON.parse(event.data));
-    stream.onerror = () => {
-      if (closed) return;
-      void request<T>(url).then(accept).catch(() => {
-        if (closed) return;
-        stream.close(); closed = true; setActive(''); setError('Нет связи. Проверьте очередь в «Обзоре».');
-      });
-    };
-    return () => { closed = true; stream.close(); };
+    stream.onerror = () => void check();
+    scheduleCheck();
+    return close;
   }, [active]);
-  return { active, pending, busy: pending || !!active, start, cancel, result, error };
+  return { active, pending, cancelling, busy: pending || !!active, start, cancel, result, error };
 }
 
 export function ModelSelect({ value, set, disabled, selected }: {

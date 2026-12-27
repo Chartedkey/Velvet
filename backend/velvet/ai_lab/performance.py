@@ -52,7 +52,8 @@ def image_report(image):
         parameters["reference_strength"] = image.reference.strength
         parameters["reference_mode"] = image.reference.mode
     if image.detail:
-        parameters.update(detail_strength=image.detail.strength, detail_denoise=image.detail.denoise,
+        parameters.update(detail_adapter=image.detail.adapter,
+                          detail_strength=image.detail.strength, detail_denoise=image.detail.denoise,
                           detail_resolution=image.detail.resolution, source="file" if image.detail.scene else "generated")
         if image.detail.scene:
             parameters.pop("reference_strength")

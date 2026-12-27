@@ -425,7 +425,11 @@ class ImageRun:
         if self.face_mode:
             job["phase"] = "face_check"
             await asyncio.to_thread(face.sources, self.manager.storage)
-            extra = await asyncio.to_thread(face.verify_weights, self.manager.storage)
+            adapter = body.detail.adapter_file if patch else face.ADAPTER
+            # Verify the optional second adapter before spending time on the first pass.
+            if not patch and body.detail and body.detail.adapter_file != adapter:
+                await asyncio.to_thread(face.verify_weights, self.manager.storage, body.detail.adapter_file)
+            extra = await asyncio.to_thread(face.verify_weights, self.manager.storage, adapter)
         if self.cancel.is_set():
             return None, size
         async with client() as api:
@@ -440,7 +444,7 @@ class ImageRun:
             needed, ram = budget({**sizes, **extra}, *size, body.allow_ram)
             if self.face_mode and body.allow_ram:
                 # The adapter's attention tensors remain resident during sampling.
-                needed += (extra[face.ADAPTER] + MIB - 1) // MIB
+                needed += (extra[adapter] + MIB - 1) // MIB
             if body.bf16:
                 ram += (sizes["diffusion_model"] + MIB - 1) // MIB
             job["metrics"]["estimated_mib"] = max(needed, job["metrics"].get("estimated_mib", 0))

@@ -17,6 +17,7 @@ from .engines import ENDPOINTS, NAMES, EngineError, EngineSetup, portable, probe
 
 class Preferences(StrictModel):
     auto_start: StrictBool = True
+    stop_comfy_for_prompt: StrictBool = True
     stop_on_exit: StrictBool = True
     keep_alive: int = Field(default=900, strict=True, ge=-1, le=86400)
     protection: Protection = Field(default_factory=Protection)
@@ -117,13 +118,18 @@ class EngineManager(EngineSetup):
             row["owned"] = self.owned(kind)
         return result
 
-    def stop(self, kind, *, closing=False):
+    def stop(self, kind, *, closing=False, prompt_cancel=None):
         if not self.owned(kind):
             raise EngineError("Velvet может остановить только запущенный им процесс.")
         if kind == "comfyui" and not closing:
             queue = read_api("comfyui", "/queue")
             if not isinstance(queue, dict) or any(queue.get(field) != [] for field in ("queue_running", "queue_pending")):
                 raise EngineError("Проверьте очередь ComfyUI. Остановка возможна только при пустой очереди.")
+            if prompt_cancel is not None:
+                if not owns_listener(self.children[kind], 8188):
+                    raise EngineError("Не удалось подтвердить, что ComfyUI запущен Velvet. Остановка отменена.")
+                if prompt_cancel.is_set():
+                    return
         try:
             self.children[kind].stop()
         except Exception as error:

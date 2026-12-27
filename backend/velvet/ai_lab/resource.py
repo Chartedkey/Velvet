@@ -17,6 +17,7 @@ from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE, Monitor
 
 SAMPLE_INTERVAL = 0.25
 RELEASE_TIMEOUT = 30
+COMFY_MEMORY_WAIT = 5
 INFERENCE_TIMEOUT = 600
 
 
@@ -148,9 +149,8 @@ class ResourceManager:
                     await self.release(api)
                     record(self.storage, "resources", "recover")
 
-    async def generate(self, api, body, job, cancel):
+    async def resolve_model(self, api, body, job):
         name = body.model
-        metrics = job["metrics"]
         job["phase"] = "checking"
         await self.require_owner()
         digest, size = await asyncio.to_thread(installed, name)
@@ -164,6 +164,26 @@ class ResourceManager:
             raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
         if (isinstance(body, Draft) or job.get("benchmark")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
+        return digest, size
+
+    async def prepare_prompt(self, api, body, job, cancel):
+        # Wait for the worker under the GPU lock, even if cancellation arrives
+        # while Windows is stopping the process. Do not stop for invalid models.
+        model = await self.resolve_model(api, body, job)
+        settings = self.engines.preferences
+        if (settings.auto_start and settings.stop_comfy_for_prompt
+                and self.engines.owned("comfyui") and not cancel.is_set()):
+            job["phase"] = "comfy_stop"
+            await asyncio.to_thread(self.engines.stop, "comfyui", prompt_cancel=cancel)
+            if not self.engines.owned("comfyui"):
+                record(self.storage, "comfyui", "stop")
+                job["comfy_stopped"] = True
+                job["phase"] = "waiting_vram"
+        return model
+
+    async def generate(self, api, body, job, cancel, model=None):
+        name, metrics = body.model, job["metrics"]
+        digest, size = model or await self.resolve_model(api, body, job)
         requested = (name, digest, body.options.num_ctx)
         if self.resident and self.resident != requested:
             job["phase"] = "releasing"
@@ -176,8 +196,20 @@ class ResourceManager:
         needed = 0 if rows else (size + MIB - 1) // MIB + 512 + body.options.num_ctx // 8
         metrics["warm"] = bool(rows)
         metrics["estimated_mib"] = needed
-        await self.stable(needed, metrics)
+        # VRAM counters can lag behind process exit. Never lower the reserve.
+        deadline = time.monotonic() + COMFY_MEMORY_WAIT
+        hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, Draft) else None
+        while True:
+            try:
+                await self.stable(needed, metrics, hint)
+                break
+            except SafetyStop as error:
+                if not job.get("comfy_stopped") or error.reason != "preflight" or time.monotonic() >= deadline:
+                    raise
+                await asyncio.sleep(SAMPLE_INTERVAL)
         await self.require_owner()
+        if cancel.is_set():
+            return
         job["phase"] = "loading"
         self.resident = requested
         record(self.storage, "resources", "load")
@@ -244,7 +276,12 @@ class ResourceManager:
                 if cancel.is_set():
                     return
                 async with ollama.client() as api:
-                    task = asyncio.create_task(self.generate(api, body, job, cancel))
+                    model = None
+                    if isinstance(body, Draft):
+                        model = await self.prepare_prompt(api, body, job, cancel)
+                        if cancel.is_set():
+                            return
+                    task = asyncio.create_task(self.generate(api, body, job, cancel, model))
                     watch = asyncio.create_task(self.watch(job["metrics"]))
                     stop = asyncio.create_task(cancel.wait())
                     tasks = (task, watch, stop)

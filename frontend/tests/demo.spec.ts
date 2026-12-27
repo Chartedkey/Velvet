@@ -336,8 +336,16 @@ test('engine catalogs separate local files, API visibility and saved Ollama sele
   const ollama = panel.getByRole('group', { name: 'Ollama', exact: true });
   const comfy = panel.getByRole('group', { name: 'ComfyUI', exact: true });
   const autoStart = panel.getByLabel('Запускать подключённый движок');
+  const stopComfy = panel.getByLabel('Останавливать ComfyUI перед подготовкой промта');
+  await expect(stopComfy).toBeChecked();
+  await stopComfy.click();
+  await expect(stopComfy).not.toBeChecked();
+  await stopComfy.click();
+  await expect(stopComfy).toBeChecked();
   await autoStart.click();
   await expect(autoStart).not.toBeChecked();
+  await expect(stopComfy).toBeDisabled();
+  await expect(stopComfy).not.toBeChecked();
   await ollama.getByText('Показать модели').click();
   await expect(ollama.getByText('Внешний сервер')).toBeVisible();
   await expect(ollama.getByText('Остановить', { exact: true })).toBeDisabled();

@@ -303,3 +303,102 @@ def test_local_prompt_and_protection_settings(lab):
     assert req["think"] is False and req["messages"][-1]["content"] == PROMPT
     assert not lab.client.get("/api/v1/state").json()["messages"]
     assert lab.client.post(LAB + "/prompt", json={**body, "profile": "krea2_turbo"}).status_code == 409
+
+
+def submit_prompt(lab, model=MODEL):
+    lab.reply = json.dumps({"positive": "a cabin"})
+    res = lab.client.post(LAB + "/prompt", json={"model": model, "scene": PROMPT, "profile": "anima"})
+    assert res.is_success
+    return LAB + "/jobs/" + res.json()["id"]
+
+
+@pytest.fixture
+def comfy_process(lab, monkeypatch):
+    from velvet import engine_runtime
+
+    stopped = Event()
+    child = SimpleNamespace(alive=lambda: not stopped.is_set(), stop=stopped.set)
+    lab.manager.children["comfyui"] = child
+    lab.queue = {"queue_running": [], "queue_pending": []}
+    monkeypatch.setattr(engine_runtime, "read_api", lambda kind, path: lab.queue)
+    monkeypatch.setattr(engine_runtime, "owns_listener", lambda process, port: process is child and port == 8188)
+    return stopped
+
+
+def test_prompt_releases_owned_comfy_before_loading_and_waits_for_vram(lab, comfy_process, monkeypatch):
+    snapshot = lab.rm.monitor.snapshot
+    readings = []
+
+    def delayed_vram():
+        assert comfy_process.is_set()
+        readings.append(6044 if len(readings) < 4 else 10000)
+        return {**snapshot(), "gpu": {**lab.gpu, "free": readings[-1]}}
+
+    monkeypatch.setattr(lab.rm.monitor, "snapshot", delayed_vram)
+    result = finish(lab, submit_prompt(lab))
+    assert result["status"] == "completed" and result["draft"]["positive"] == "a cabin"
+    assert result["comfy_stopped"] and result["metrics"]["min_free"] == 6044
+    assert len(readings) >= 7 and "comfyui" not in lab.manager.children
+    assert lab.loaded and lab.rm.state == "idle"
+    assert finish(lab, submit_prompt(lab))["status"] == "completed"
+
+
+@pytest.mark.parametrize("reason", ["disabled", "manual", "text", "invalid", "external"])
+def test_prompt_stop_scope(lab, comfy_process, reason):
+    if reason in ("disabled", "manual"):
+        setting = "stop_comfy_for_prompt" if reason == "disabled" else "auto_start"
+        url = "/api/v1/engines/preferences"
+        assert lab.client.post(url, json={setting: False}).is_success
+        assert not getattr(EngineManager(lab.manager.storage).preferences, setting)
+    if reason == "external":
+        del lab.manager.children["comfyui"]
+    job = submit(lab) if reason == "text" else submit_prompt(lab, "unknown" if reason == "invalid" else MODEL)
+    assert finish(lab, job)["status"] == ("failed" if reason == "invalid" else "completed")
+    assert not comfy_process.is_set()
+
+
+@pytest.mark.parametrize("reason", ["queue_running", "queue_pending", "unknown", "wrong_owner", "stop_error"])
+def test_no_prompt_load_on_unsafe_stop(lab, comfy_process, monkeypatch, reason):
+    from velvet import engine_runtime
+
+    if reason.startswith("queue_"):
+        lab.queue[reason] = [["other"]]
+    elif reason == "unknown":
+        lab.queue = {}
+    elif reason == "wrong_owner":
+        monkeypatch.setattr(engine_runtime, "owns_listener", lambda *_: False)
+    elif reason == "stop_error":
+        def fail():
+            raise OSError
+        lab.manager.children["comfyui"].stop = fail
+    result = finish(lab, submit_prompt(lab))
+    assert result["status"] == "failed" and "error" in result
+    assert not comfy_process.is_set() and not lab.loaded
+    assert not any(path in ("/api/generate", "/api/chat") for path, _ in lab.requests)
+
+
+def test_cancel_before_comfy_shutdown(lab, comfy_process, monkeypatch):
+    from velvet import engine_runtime
+
+    def queue(*args):
+        lab.ready.set()
+        lab.resume.wait(4)
+        return lab.queue
+
+    lab.resume.clear()
+    monkeypatch.setattr(engine_runtime, "read_api", queue)
+    job = submit_prompt(lab)
+    assert lab.ready.wait(5)
+    assert lab.client.post(job + "/cancel").is_success
+    lab.resume.set()
+    assert finish(lab, job)["status"] == "cancelled"
+    assert not comfy_process.is_set() and not lab.loaded
+
+
+def test_prompt_reserve_stays_strict_after_comfy_shutdown(lab, comfy_process, monkeypatch):
+    monkeypatch.setattr(resource, "COMFY_MEMORY_WAIT", 0)
+    lab.gpu["free"] = 6044
+    result = finish(lab, submit_prompt(lab))
+    assert comfy_process.is_set() and result["reason"] == "preflight"
+    assert "6144" in result["error"] and "контекст" not in result["error"]
+    assert not lab.loaded

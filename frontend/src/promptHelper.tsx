@@ -43,6 +43,9 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply }
       <ModelSelect value={h.model} set={h.setModel} disabled={disabled} selected={selected}/>
       {canNegate && <label className="check"><input type="checkbox" checked={h.negative} disabled={disabled}
         onChange={e => h.setNegative(e.target.checked)}/>Подготовить негативный промт</label>}
+      {run.active && <small role="status">{run.result?.phase === 'comfy_stop' ? 'Останавливаем ComfyUI…'
+        : run.result?.phase === 'waiting_vram' ? 'Проверяем свободную видеопамять…'
+        : run.result?.phase === 'loading' ? 'Загружаем модель Ollama…' : 'Готовим промт…'}</small>}
       {run.active ? <button type="button" className="button subtle" onClick={() => void run.cancel()}>Остановить подготовку</button>
         : <button type="button" className="button subtle" disabled={disabled || !h.scene.trim() || !h.model}
           onClick={() => h.start(canNegate)}><Sparkles size={16}/>{draft ? 'Подготовить заново' : 'Подготовить промт'}</button>}

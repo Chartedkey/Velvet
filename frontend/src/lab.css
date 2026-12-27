@@ -207,3 +207,17 @@
 .appearance-dialog header { gap: 8px; }
 .appearance-dialog textarea { min-height: 8rem; }
 .appearance-dialog label.button:has(input:disabled) { opacity: .5; cursor: default; }
+
+.lab-helper .prompt-method { margin:0; }
+.scene-discussion { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr); border:1px solid var(--line); background:#211a29; border-radius:12px; padding:14px; }
+.scene-log { max-height:310px; overflow:auto; background:#15111a; border-radius:12px; padding:14px; }
+.scene-log .lab-turn { font-size:.86rem; }
+.scene-log > :last-child .lab-turn:last-child { margin-bottom:0; }
+.scene-discussion textarea { line-height:1.45; }
+
+.scene-title { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; font-size:.92rem; }
+.scene-title .text-button { font-size:.78rem; }
+@media (max-width:520px) {
+  .scene-discussion { padding:10px; }
+  .scene-discussion .reference-actions { gap:8px; }
+}

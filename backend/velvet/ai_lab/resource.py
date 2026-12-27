@@ -239,21 +239,24 @@ class ResourceManager:
         job["phase"] = "generating"
         keep = self.engines.preferences.keep_alive
         # Keep unvalidated model output out of the public job and event stream.
-        if isinstance(body, PhotoDraft):
+        if isinstance(body, (PhotoDraft, Draft)):
             private = {"text": "", "metrics": metrics}
             await ollama.chat(api, body.payload(keep), private, job["started"])
-            description = body.preview(private)
+            if isinstance(body, PhotoDraft):
+                private["appearance"] = body.preview(private)
+            else:
+                body.preview(private)
         else:
             await ollama.chat(api, body.payload(keep), job, job["started"])
-            if isinstance(body, Draft):
-                body.preview(job)
         await self.sample(metrics)
         if not keep:
             job["phase"] = "releasing"
             await self.release(api)
 
-        if isinstance(body, PhotoDraft) and not cancel.is_set():
-            job["appearance"] = description
+        if isinstance(body, (PhotoDraft, Draft)) and not cancel.is_set():
+            for key in ("appearance", "draft", "proposal"):
+                if key in private:
+                    job[key] = private[key]
 
     async def execute(self, job, body, cancel):
         """FIFO lock. Cancellation closes only this stream and waits for verified cleanup."""

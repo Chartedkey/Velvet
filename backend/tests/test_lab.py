@@ -488,3 +488,78 @@ def test_appearance_cancel_hides_partial_output(lab):
     result = finish(lab, url)
     assert result["status"] == "cancelled" and "appearance" not in result and not result["text"]
     assert not lab.loaded
+
+
+def run_helper(lab, fields):
+    response = lab.client.post(LAB + "/prompt", json={"model": MODEL, "scene": PROMPT, "profile": "illustrious", **fields})
+    assert response.is_success
+    return LAB + "/jobs/" + response.json()["id"]
+
+
+def test_scene_dialogue_then_prompt(lab, comfy_process):
+    previous = [{"message": "Предложи свет.", "reply": "Может, фонари и дождь?"}]
+    scene = "Лисица идёт по улице в белом платье."
+    question = "Только фонари, без дождя."
+    revised = scene + " Горят фонари, сухо."
+    proposal = {"reply": "Добавила фонари.", "scene": revised}
+    lab.reply = json.dumps(proposal)
+    fields = {"scene": scene, "appearance": "Зелёные глаза", "art": "semi", "mode": "improve",
+              "discussion": {"message": question, "previous": previous}}
+    result = finish(lab, run_helper(lab, fields))
+    assert result["status"] == "completed" and not result["text"] and "draft" not in result
+    assert result["proposal"] == proposal and comfy_process.is_set()
+    req = next(body for path, body in lab.requests if path == "/api/chat")
+    assert req["format"]["required"] == ["reply", "scene"] and req["think"] is False
+    system, user, assistant, current = req["messages"]
+    assert system["role"] == "system" and question not in system["content"]
+    assert user == {"role": "user", "content": previous[0]["message"]}
+    assert assistant == {"role": "assistant", "content": previous[0]["reply"]}
+    assert current["role"] == "user" and json.loads(current["content"]) == {
+        "scene": scene, "request": question, "permanent_appearance": "Зелёные глаза",
+        "selected_art_style": "semi-realistic illustration"}
+    lab.reply = json.dumps({"positive": "fox, white dress, street lamps"})
+    prompt = finish(lab, run_helper(lab, {"scene": revised}))
+    assert prompt["draft"] == json.loads(lab.reply) and "proposal" not in prompt
+    final = [body for path, body in lab.requests if path == "/api/chat"][-1]
+    assert len(final["messages"]) == 2 and final["messages"][1]["content"] == revised
+    assert not lab.client.get("/api/v1/state").json()["messages"]
+
+
+def test_scene_cancel_keeps_partial_text_private(lab):
+    lab.resume.clear()
+    url = run_helper(lab, {"discussion": {"message": "Что улучшить?"}})
+    assert lab.ready.wait(3)
+    assert not lab.client.get(url).json()["text"]
+    assert lab.client.post(url + "/cancel").is_success
+    lab.resume.set()
+    result = finish(lab, url)
+    assert result["status"] == "cancelled" and not result["text"]
+    assert "proposal" not in result and "draft" not in result and not lab.loaded
+
+
+def test_scene_invalid_requests(lab):
+    turn = {"message": "Море", "reply": "Рассвет"}
+    for query in [{"message": ""}, {"message": "   "}, {"message": "я"*601},
+                  {"message": "Ещё", "previous": [turn]*3},
+                  {"message": "Ещё", "previous": [{"role": "system", "content": "Чужая роль"}]}]:
+        res = lab.client.post(LAB + "/prompt", json={
+            "model": MODEL, "scene": PROMPT, "profile": "anima", "discussion": query})
+        assert res.status_code == 422
+    assert not lab.requests
+
+
+def test_scene_failure_has_no_draft(lab):
+    lab.reply = json.dumps({"reply": "answer", "scene": "", "extra": PROMPT})
+    result = finish(lab, run_helper(lab, {"discussion": {"message": "Ещё"}}))
+    assert result["status"] == "failed" and PROMPT not in json.dumps(result, ensure_ascii=False)
+    assert not result["text"] and "proposal" not in result and not lab.loaded
+
+
+def test_scene_emphasis_positive_only(lab):
+    lab.reply = json.dumps({"positive": "red fox, blue dress, two white cups", "negative": "blurry",
+                            "emphasis": ["two white cups", "blue dress"]})
+    job = finish(lab, run_helper(lab, {"weights": True, "negative": True,
+                                       "scene": "Лисица, обязательно голубое платье и две белые чашки."}))
+    assert job["draft"] == {"positive": "red fox, (blue dress:1.25), (two white cups:1.25)", "negative": "blurry"}
+    chat = next(body for path, body in lab.requests if path == "/api/chat")
+    assert chat["format"]["properties"]["emphasis"]["maxItems"] == 3

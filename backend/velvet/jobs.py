@@ -97,8 +97,9 @@ class Jobs:
                        else f"Нет корректного ответа {engine}. Проверьте локальный API и модель.")
         finally:
             job["metrics"]["total_ms"] = round((time.monotonic() - job.get("started", job["created"])) * 1000)
-            if isinstance(body, PhotoDraft) and job["status"] != "completed":
-                job.pop("appearance", None)
+            if isinstance(body, (PhotoDraft, Draft)) and job["status"] != "completed":
+                for field in ("appearance", "draft", "proposal"):
+                    job.pop(field, None)
             if isinstance(body, Draft):
                 job["text"] = ""
             job["phase"] = job["status"]

@@ -949,3 +949,129 @@ test('appearance library edits a local vision draft and reuses a different perso
   await expect(profile).toHaveValue(copy);
   expect(requests).toBe(1);
 });
+
+test('scene dialogue accepts edited proposals, discards rejected context and restores SDXL drafts', async ({page}) => {
+  const name = 'demo.safetensors';
+  const model = 'fixture:local';
+  const profile = { label: 'SDXL', style: 'tags', slots:{checkpoint:'Checkpoints'},
+    defaults:{seed:0,negative:''} };
+  await page.route('**/api/v1/lab', route => route.fulfill({ json:{
+    enabled:true, preferences:{keep_alive:900, selection:model}, state:'idle', queue:[], owned:{}, ram_total:65536,
+    ram_free:45000, cpu:7, disk_free:270000, vram_reserve:1024, ram_reserve:8192,
+    gpu:{source:'nvml', total:12288, free:10240, name:'GPU · тест'},
+  }}));
+  let generations = 0;
+  await page.route('**/api/v1/lab/images', route => {
+    if (route.request().method() === 'POST') generations++;
+    return route.fulfill({json:{models:{fox:{profile:'illustrious', components:{checkpoint:name},defaults:{}}},
+      profiles:{illustrious:profile},groups:[{directory:'Checkpoints', files:[{name,bytes:1024}]}],
+      constraints:{seed:{type:'int',min:0,max:10000,step:1}}}});
+  });
+  await page.route('**/api/v1/engines/ollama/models', route =>
+    route.fulfill({json:{catalog:{models:[{name:model}]}}}));
+  const scene = 'Лисица идёт по набережной Парижа в полный рост. Обязательно голубое платье.';
+  const first = scene + ' Вечер, отражения фонарей на мокрой мостовой.';
+  const second = scene + ' Фонари, сухая мостовая.';
+  const edited = second + ' Лёгкий ветер.';
+  const positive = 'red fox, full body, (blue dress:1.25), lanterns';
+  const responses = [
+    {proposal:{reply:'Предлагаю зажечь фонари и добавить отражения после дождя.',scene:first}},
+    {proposal:{reply:'Сохранила фонари и убрала дождь.',scene:second}},
+    {draft:{positive,negative:'blurry'}},
+    {proposal:{reply:'Можно добавить автомобиль.',scene:edited + ' Рядом автомобиль.'}},
+    {proposal:{reply:'Сменим свет.',scene:edited + ' Рассвет.'}},
+    {draft:{positive:positive + ', sunrise',negative:'blurry'}},
+    {status:'cancelled'},
+  ];
+  type Body = {scene:string; discussion?:{message:string; previous:unknown[]}};
+  const calls: Body[] = [];
+  await page.route('**/api/v1/lab/prompt',route=>{
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'scene'+calls.length}});
+  });
+  await page.route('**/api/v1/lab/jobs/scene*',route=>route.fulfill({json:{}}));
+  await page.route('**/api/v1/lab/jobs/scene*/events',route=>route.fulfill({contentType:'text/event-stream',
+    body:'data: '+JSON.stringify({status:'completed',phase:'completed', ...responses[calls.length-1]})+'\n\n'}));
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await expect(page.getByRole('heading', {name:'Алиса',exact:true})).toBeVisible();
+  await nav(page,'Тестирование ИИ');
+  const area=page.locator('.lab');
+  const button=(name:string)=>area.getByRole('button',{name,exact:true});
+  await button('Изображения').click();
+  await area.getByLabel('Помощник промтов').check();
+  await button('Обсудить сцену').click();
+  await area.getByLabel('Художественный стиль').selectOption('semi');
+  await area.getByLabel(/Внешность персонажа/).fill('Белая грудка, зелёные глаза');
+  const description=area.getByLabel('Описание на русском языке');
+  const proposal=area.getByLabel('Предложение помощника');
+  const question=area.getByLabel('Вопрос или уточнение');
+  await description.fill(scene);
+  await button('Обновить список').click();
+  await button('Предложить улучшения').click();
+  await expect(proposal).toHaveValue(first);
+  await expect(description).toHaveValue(scene);
+  await expect(button('Подготовить промт')).toBeDisabled();
+  await question.fill('Оставь фонари, но без дождя.');
+  await question.press('Control+Enter');
+  await expect(proposal).toHaveValue(second);
+  expect(calls[1].scene).toBe(first);
+  expect(calls[1].discussion?.previous).toHaveLength(1);
+  await proposal.fill(edited);
+  await page.setViewportSize({width:390,height:844});
+  const panel=area.getByRole('region',{name:'Обсуждение сцены'});
+  expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await page.setViewportSize({width:1440,height:900});
+  await proposal.blur();
+  await panel.screenshot({path:'../docs/screenshots/scene-discussion.png',animations:'disabled'});
+  await button('Принять описание').click();
+  await expect(description).toHaveValue(edited);
+  await area.getByLabel('Усилить важные детали').check();
+  await area.getByLabel('Подготовить негативный промт').check();
+  await button('Подготовить промт').click();
+  await expect(area.getByText(positive,{exact:true})).toBeVisible();
+  expect(calls[2]).toMatchObject({scene:edited,appearance:'Белая грудка, зелёные глаза',negative:true,art:'semi',weights:true});
+  expect(calls[2]).not.toHaveProperty('discussion');
+  await expect(area.getByLabel('Промт · теги')).toHaveValue('');
+  await expect(button('Создать изображение')).toBeDisabled();
+  await question.fill('Добавь машину');
+  await button('Отправить').click();
+  await button('Отклонить').click();
+  expect(calls[3].discussion?.previous).toHaveLength(2);
+  await question.fill('Теперь только свет на рассвете');
+  await button('Отправить').click();
+  await button('Принять описание').click();
+  expect(calls[4].discussion?.previous).toEqual([]);
+  expect(calls[4].scene).toBe(edited);
+  await button('Подготовить заново').click();
+  await area.getByLabel('Художественный стиль').selectOption('anime');
+  await area.getByLabel('Вариант промта').selectOption('1');
+  page.once('dialog',dialog=>dialog.accept());
+  await button('Вернуть вариант').click();
+  await expect(area.getByLabel('Художественный стиль')).toHaveValue('semi');
+  await expect(description).toHaveValue(edited);
+  await button('Изменить промт').click();
+  const editor = area.getByRole('dialog',{name:'Правка промта'});
+  const adjusted = positive.replace('1.25','1.15');
+  await editor.getByRole('textbox',{name:'Текст промта'}).fill(adjusted);
+  await editor.screenshot({path:'../docs/screenshots/scene-editor.png',animations:'disabled'});
+  await button('Добавить вариант').click();
+  await expect(area.getByLabel('Вариант промта').locator('option')).toHaveCount(3);
+  await expect(area.getByLabel('Промт · теги')).toHaveValue('');
+  await button('Перенести в поля промта').click();
+  await expect(area.getByLabel('Промт · теги')).toHaveValue(adjusted);
+  await expect(area.getByRole('textbox',{name:'Негативный промт',exact:true})).toHaveValue('blurry');
+  await question.fill('Смени цвет');
+  await button('Отправить').click();
+  await expect(area.getByText(/Подготовка остановлена/)).toBeVisible();
+  await expect(question).toHaveValue('Смени цвет');
+  await expect(description).toHaveValue(edited);
+  await area.getByLabel('Режим обработки').selectOption('translate');
+  await expect(area.getByLabel('Усилить важные детали')).toHaveCount(0);
+  page.once('dialog',dialog=>dialog.accept());
+  await button('Очистить историю').click();
+  await expect(area.getByLabel('Вариант промта')).toHaveCount(0);
+  await expect(question).toHaveValue('');
+  await expect(area.getByLabel('Промт · теги')).toHaveValue(adjusted);
+  expect(generations).toBe(0);
+});

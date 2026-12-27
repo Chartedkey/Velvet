@@ -1,4 +1,5 @@
 """Loopback HTTP contract, independent of CUDA, ComfyUI installation and real weights."""
+import base64
 import io
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +28,7 @@ NODE_TYPES = {
     "CLIPSetLastLayer": ({"clip": "CLIP", "stop_at_clip_layer": "INT"}, ["CLIP"]),
     "UNETLoader": ({"unet_name": [FILES["diffusion_models"]], "weight_dtype": ["default"]}, ["MODEL"]),
     "CLIPLoader": ({"clip_name": [FILES["text_encoders"]], "type": ["stable_diffusion", "moss_image", "krea2"],
-                    "device": ["default"]}, ["CLIP"]),
+                    "device": ["default", "cpu"]}, ["CLIP"]),
     "VAELoader": ({"vae_name": [FILES["vae"]]}, ["VAE"]),
     "CLIPTextEncode": ({"text": "STRING", "clip": "CLIP"}, ["CONDITIONING"]),
     "ConditioningZeroOut": ({"conditioning": "CONDITIONING"}, ["CONDITIONING"]),
@@ -36,6 +37,10 @@ NODE_TYPES = {
                   "sampler_name": ["euler", "euler_ancestral", "er_sde"], "scheduler": ["simple"],
                   "denoise": "FLOAT"}, ["LATENT"]),
     "EmptyLatentImage": ({"width": "INT", "height": "INT", "batch_size": "INT"}, ["LATENT"]),
+    "VAEEncode": ({"pixels": "IMAGE", "vae": "VAE"}, ["LATENT"]),
+    "VAEDecodeTiled": ({"samples": "LATENT", "vae": "VAE", "tile_size": "INT", "overlap": "INT",
+                       "temporal_size": "INT", "temporal_overlap": "INT"}, ["IMAGE"]),
+    "ModelComputeDtype": ({"model": "MODEL", "dtype": ["default", "bf16"]}, ["MODEL"]),
     "VAEDecode": ({"samples": "LATENT", "vae": "VAE"}, ["IMAGE"]),
     "PreviewImage": ({"images": "IMAGE"}, []),
 }
@@ -74,7 +79,14 @@ def lab(tmp_path, monkeypatch):
                 return self.send([] if s.action == "missing" else [FILES[path.split("/")[-1]]])
             if path.startswith("/object_info/"):
                 kind = path.split("/")[-1]
-                inputs, outputs = NODE_TYPES[kind]
+                if kind == "LoadImage":
+                    refs = list((tmp_path / "Tests/ComfyInput").glob("*.png"))
+                    assert len(refs) == 1
+                    with Image.open(refs[0]) as ref:
+                        assert ref.size == (256, 256)
+                    inputs, outputs = {"image": [refs[0].name]}, ["IMAGE", "MASK"]
+                else:
+                    inputs, outputs = NODE_TYPES[kind]
                 required = {key: [value] for key, value in inputs.items()}
                 return self.send({kind: {"input": {"required": required}, "output": outputs}})
             if path == "/queue":
@@ -89,6 +101,12 @@ def lab(tmp_path, monkeypatch):
             if path.startswith("/history/"):
                 if s.action in ("pending", "lost") or (s.action == "running" and not s.cancelled):
                     return self.send({})
+                if s.action == "alignment":
+                    event = {"node_id": "7", "exception_type": "ValueError", "prompt_id": s.row[1],
+                             "exception_message": "Expected trailing dimension of mat1 to be divisible by 16 "
+                             "but got mat1 shape: (69120x12). private"}
+                    return self.send({s.row[1]: {"prompt": s.row, "status": {"status_str": "error", "completed": False,
+                                      "messages": [["execution_error", event]]}}})
                 ok = not s.cancelled and s.action != "fail"
                 image = {"filename": "temp_test_00001_.png", "type": "temp", "subfolder": ""}
                 if s.action == "path":
@@ -282,3 +300,36 @@ def test_pressure_during_graph(lab, free, expected, monkeypatch):
         assert lab.cancelled and result["reason"] == "critical_vram"
     else:
         assert not lab.cancelled and "image" in result
+
+
+@pytest.mark.parametrize("action", ["complete", "fail", "running"])
+def test_reference_end_to_end_and_cleanup(lab, action, tmp_path):
+    lab.action = action
+    jpeg = io.BytesIO()
+    Image.new("RGB", (380, 244)).save(jpeg, format="JPEG")
+    data = base64.b64encode(jpeg.getvalue()).decode()
+    job = submit(lab, {**payload("illustrious"), "reference": {"strength": 60, "data": data}, "tiled_vae": True})
+    if action == "running":
+        assert lab.started.wait(10)
+        assert lab.client.post(job + "/cancel").is_success
+    result = finish(lab, job)
+    assert result["status"] == {"complete": "completed", "fail": "failed", "running": "cancelled"}[action], result["error"]
+    graph = lab.body["prompt"]
+    assert graph["7"]["inputs"]["denoise"] == .4 and graph["6"]["class_type"] == "VAEEncode"
+    assert not list((tmp_path / "Tests/ComfyInput").iterdir())
+    assert data not in json.dumps(result) and graph["10"]["inputs"]["image"] not in json.dumps(result)
+    assert lab.events[-1] == "/free"
+
+
+def test_recoverable_krea_matrix_error(lab):
+    lab.action = "alignment"
+    lab.manager.comfy_ram = True
+    result = finish(lab, submit(lab, {**payload("krea2_turbo"), "allow_ram": True, "cpu_encoder": True}))
+    assert lab.body["prompt"]["2"]["inputs"]["device"] == "cpu"
+    assert result["reason"] == "matrix_alignment" and "BF16" in result["error"]
+    assert "private" not in json.dumps(result)
+    assert lab.rm.state == "idle"
+    lab.action = "complete"
+    result = finish(lab, submit(lab, {**payload("krea2_turbo"), "allow_ram": True, "bf16": True}))
+    assert result["status"] == "completed"
+    assert lab.body["prompt"]["10"]["inputs"]["dtype"] == "bf16"

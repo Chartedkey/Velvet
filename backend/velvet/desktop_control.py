@@ -1,6 +1,5 @@
 """A private stdin control channel for graceful desktop updates."""
 import asyncio
-import sqlite3
 import sys
 from threading import Thread
 
@@ -13,6 +12,7 @@ from .storage import StorageError, backup_before_update
 class UpdateGate:
     def __init__(self):
         self.mutations = 0
+        self.closed = False
         self.draining = False
 
     def request_shutdown(self, engine):
@@ -24,35 +24,37 @@ class UpdateGate:
         self.draining = True
         return True
 
+    async def prepare(self, server):
+        state = server.app.state
+        setup = state.engine_setup
+        try:
+            if state.jobs.cancels or (setup and setup.is_busy()) or not self.request_shutdown(state.engine):
+                record(state.storage, "updater", "prepare", "busy")
+                print("VELVET_UPDATE=busy", flush=True)
+                return False
+            if state.storage is None:
+                raise StorageError("Для обновления требуется установленный Velvet.")
+            await asyncio.to_thread(backup_before_update, state.storage)
+        except Exception:
+            # Always answer the control channel, including on SQLite/SQLAlchemy failures.
+            self.draining = False
+            record(state.storage, "storage", "backup", "error")
+            print("VELVET_UPDATE=backup-error", flush=True)
+            return False
+        record(state.storage, "storage", "backup")
+        print("VELVET_UPDATE=ready", flush=True)
+        server.should_exit = True
+        return True
+
     def listen(self, server):
         loop = asyncio.get_running_loop()
-
-        async def prepare():
-            setup = server.app.state.engine_setup
-            if server.app.state.jobs.cancels or (setup and setup.is_busy()) or not self.request_shutdown(server.app.state.engine):
-                record(server.app.state.storage, "updater", "prepare", "busy")
-                print("VELVET_UPDATE=busy", flush=True)
-                return
-            try:
-                if server.app.state.storage is None:
-                    raise StorageError("Для обновления требуется установленный Velvet.")
-                await asyncio.to_thread(backup_before_update, server.app.state.storage)
-            except (StorageError, OSError, sqlite3.Error):
-                record(server.app.state.storage, "storage", "backup", "error")
-                self.draining = False
-                print("VELVET_UPDATE=backup-error", flush=True)
-                return
-            record(server.app.state.storage, "storage", "backup")
-            print("VELVET_UPDATE=ready", flush=True)
-            server.should_exit = True
-
-        def schedule():
-            asyncio.create_task(prepare())
 
         def read_commands():
             for line in sys.stdin:
                 if line.strip() == "prepare-update":
-                    loop.call_soon_threadsafe(schedule)
+                    # Never leave a daemon blocked on buffered stdin during interpreter shutdown.
+                    if asyncio.run_coroutine_threadsafe(self.prepare(server), loop).result():
+                        return
                 elif line.startswith("updater "):
                     parts = line.split()
                     if len(parts) == 3:

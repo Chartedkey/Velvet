@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, FileUp, Images, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
 import type { Reading, Report } from './performance';
+import { ReferenceInput, type Reference } from './reference';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
 import { API, request } from './api';
@@ -48,6 +49,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   useEffect(() => { if (result) onReading(result); }, [result, onReading]);
+  const [reference, setReference] = useState<Reference>();
+  const [tiled, setTiled] = useState(false);
+  const [cpuEncoder, setCpuEncoder] = useState(false);
+  const [bf16, setBf16] = useState(false);
+  const [usedModel, setUsedModel] = useState('');
   const [usedSeed, setUsedSeed] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const profile = config?.profiles[profileId];
@@ -56,6 +62,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   function select(data: Config, id: string, graph?: string) {
     const model = data.models[id];
     const key = graph || model?.profile || Object.keys(data.profiles)[0];
+    if (key !== profileId) setReference(undefined);
+    setTiled(false); setCpuEncoder(false); setBf16(false);
     setModelId(id); setProfileId(key); setFiles(model?.components || {});
     setParams({ ...noPrompt(data.profiles[key].defaults), ...model?.defaults, seed: model?.defaults.seed ?? '' });
     setMemory(model?.memory_mode || 'gpu'); setDisplayName(model?.display_name || '');
@@ -87,6 +95,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const bytes = selected.reduce((n, row) => n + (row.file?.bytes || 0), 0);
   const tags = (style === 'auto' ? profile.style : style) === 'tags';
   const binding: Model = { display_name: displayName.trim(), memory_mode: memory, prompt_style: style, profile: profileId, components: files, defaults: noPrompt(params) };
+  const allowEncoder = memory !== 'gpu' && !!profile.slots.text_encoder;
+  const allowBf16 = memory !== 'gpu' && ['krea2', 'krea2_turbo'].includes(profileId);
   const hasNegative = 'negative' in profile.defaults;
 
   async function save(models: Models, id: string) {
@@ -112,7 +122,13 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   function submit() {
     const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
     setError(''); setNote(''); setUsedSeed(seed);
+    setUsedModel([nameOf(binding), profile?.label, tags ? 'Теги' : 'Связное описание',
+      reference && 'Референс ' + reference.strength + ' %', tiled && 'VAE по частям',
+      allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
     void image.start(endpoint, { binding, allow_ram: memory !== 'gpu',
+      ...(reference && profileId === 'illustrious' ? { reference: {
+        data: reference.url.split(',')[1], strength: reference.strength } } : {}),
+      tiled_vae: tiled, cpu_encoder: allowEncoder && cpuEncoder, bf16: allowBf16 && bf16,
       params: { ...params, seed, positive: prompt, ...(hasNegative ? { negative } : {}) } });
   }
   return <div className="image-lab">
@@ -150,14 +166,36 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           <button type="button" className="text-button" disabled={disabled} onClick={() =>
             setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
               : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>
-          <label>Размещение весов<select value={memory} disabled={disabled} onChange={e => setMemory(e.target.value)}>
+          {profileId === 'illustrious'
+            ? <ReferenceInput value={reference} set={setReference} width={Number(params.width)}
+              height={Number(params.height)} resultUrl={result?.image ? API + endpoint + '/' + result.id : undefined}
+              busy={setBusy} disabled={disabled}/>
+            : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>}
+          <label>Размещение весов<select value={memory} disabled={disabled} onChange={e => {
+            setMemory(e.target.value); setCpuEncoder(false); setBf16(false);
+          }}>
             <option value="gpu">Только GPU</option>
             <option value="balanced">Сбалансированный · разрешить RAM</option>
             <option value="conserve">Экономия VRAM · разрешить RAM</option>
           </select></label>
           <small className="muted">{memory === 'gpu' ? 'Весам доступна только видеопамять.' :
             'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5' : '1') + ' ГиБ.'}
+            {memory === 'conserve' && ' Динамическое распределение VRAM отключено.'}
             {' '}При смене режима Velvet перезапустит свой ComfyUI. С RAM генерация может замедлиться.</small>
+          <details className="lab-tuning">
+            <summary>Память и совместимость · до смены модели</summary>
+            <label className="check"><input type="checkbox" checked={tiled} disabled={disabled}
+              onChange={e => setTiled(e.target.checked)}/>Декодировать VAE по частям</label>
+            <small className="muted">Уменьшает размер обрабатываемой области до 512 пикселей. Возможны замедление и швы.</small>
+            {!!profile.slots.text_encoder && <label className="check"><input type="checkbox"
+              checked={allowEncoder && cpuEncoder} disabled={disabled || !allowEncoder}
+              onChange={e => setCpuEncoder(e.target.checked)}/>Текстовый энкодер на CPU</label>}
+            {['krea2', 'krea2_turbo'].includes(profileId) && <label className="check"><input type="checkbox"
+              checked={allowBf16 && bf16} disabled={disabled || !allowBf16}
+              onChange={e => setBf16(e.target.checked)}/>Krea 2 · вычисления BF16 при ошибке FP8</label>}
+            {!!profile.slots.text_encoder && <small className="muted">Для этих экспериментальных режимов разрешите RAM.
+              Расход памяти и время могут вырасти. Настройки действуют до смены модели.</small>}
+          </details>
           {alert}
           {image.error && <div role="alert" className="lab-alert">{image.error}</div>}
           {active ? <button className="button subtle" type="button" disabled={busy}
@@ -168,6 +206,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
         </section>
         <section className="surface image-result">
           <h2>{result ? stages[result.phase] || result.phase : active ? 'Ожидание' : 'Результат теста'}</h2>
+          {result && <small>{usedModel}</small>}
           {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
           {result && <RunStats data={result}/> }
           {!active && !result && <p className="muted">Здесь появится изображение. Тестовые PNG сохраняются в Tests\Images отдельно от галереи.</p>}
@@ -180,6 +219,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           </>}
           {result && !active && <small>Seed {usedSeed} · {((result.metrics.total_ms || 0) / 1000).toFixed(1)} с · Пики по системе
             VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
+          {!active && result && <button type="button" className="text-button" disabled={disabled}
+            onClick={() => setParams({...params, seed: usedSeed})}>Подставить Seed результата</button>}
           {!active && result?.report && <ReportExport report={result.report}/>}
         </section>
       </div>
@@ -197,6 +238,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
         {selected.map(({ key, options, file }) => <label key={key}>{labels[key]}
           <select value={files[key] || ''} required disabled={disabled} onChange={e => {
             setFiles({ ...files, [key]: e.target.value }); setMemory('gpu');
+            setTiled(false); setBf16(false); setCpuEncoder(false);
           }}>
             <option value="" disabled>Выберите файл</option>
             {files[key] && !file && <option disabled value={files[key]}>Не найден · {files[key]}</option>}

@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool
 
 from . import engine_windows as windows
 from .ai_lab.guard import Protection
+from .ai_lab.reference import input_folder
 from .ai_lab.config import StrictModel, read_json, write_json
 from .engine_catalog import comfy_catalog, ollama_catalog, read_api
 from .engines import ENDPOINTS, NAMES, EngineError, EngineSetup, portable, probe_api
@@ -64,10 +65,13 @@ def launch_spec(manager, kind, allow_ram=False, conserve=False):
             raise EngineError("Проверьте установку ComfyUI Portable.")
         argv = [str(folder / "python_embeded/python.exe"), "-s", str(folder / "ComfyUI/main.py"),
                 "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch",
+                "--input-directory", str(input_folder(manager.storage)),
                 "--disable-all-custom-nodes", "--disable-api-nodes", "--disable-metadata",
                 "--reserve-vram", "1.5" if allow_ram and conserve else "1.0", "--cache-none"]
         if not allow_ram:
             argv.append("--gpu-only")
+        elif conserve:
+            argv.append("--disable-dynamic-vram")
     return argv, folder, env
 
 

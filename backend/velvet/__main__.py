@@ -50,11 +50,14 @@ def main():
         storage = Storage(args.desktop_core.resolve().parent)
         record(storage, "velvet", "start")
         try:
-            with desktop_lease(home):
+            with desktop_lease(home, wait=2):
                 layout = prepare_desktop(args.desktop_core, home)
                 record(layout, "storage", "check")
-                run_server(args, layout)
+                updating = run_server(args, layout)
                 record(layout, "velvet", "stop")
+            if updating:
+                # The database and the per-user lease have both been released.
+                print("VELVET_STOPPED", flush=True)
         except (StorageError, OSError, sqlite3.Error) as error:
             message = str(error) if isinstance(error, StorageError) else "Не удалось подготовить хранилище Velvet."
             missing = isinstance(error, MissingDatabase)
@@ -62,7 +65,8 @@ def main():
             print("VELVET_STORAGE_ERROR=" + json.dumps({"message": message, "missing": missing}), flush=True)
             sys.exit(1)
     else:
-        run_server(args)
+        if run_server(args):
+            print("VELVET_STOPPED", flush=True)
 
 
 def run_server(args, storage=None):
@@ -85,7 +89,7 @@ def run_server(args, storage=None):
 
         if args.open:
             Thread(target=open_when_ready, daemon=True).start()
-        server = LocalServer(uvicorn.Config(app, access_log=False))
+        server = LocalServer(uvicorn.Config(app, access_log=False, timeout_graceful_shutdown=15 if args.desktop_core else None))
         server.app = app
         server.desktop = args.desktop_core is not None
         if args.parent_pid:
@@ -102,7 +106,10 @@ def run_server(args, storage=None):
             record(storage, "backend", "startup", "error")
             sys.exit(1)
         if server.desktop and app.state.update_gate.draining:
-            print("VELVET_STOPPED", flush=True)
+            if not app.state.update_gate.closed:
+                sys.exit(1)
+            return True
+        return False
 
 
 if __name__ == "__main__":

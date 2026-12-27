@@ -7,7 +7,7 @@ import type { Config } from './imageLab';
 
 type Point = [number, number | null, number, number | null, number | null, string];
 export type Reading = {
-  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'queue_ms',number>> & {warm?: boolean};
+  status: string; phase?: string; kind?: string; reason?: string; release_blocked?: boolean; metrics: Partial<Record<'min_free'|'low_ms'|'vram_total'|'ram_total'|'graph_ms'|'release_ms'|'engine_ms'|'switch_ms'|'after_free'|'ttft_ms'|'tokens_s'|'load_ms'|'total_ms'|'peak_vram'|'peak_encode'|'peak_sample'|'peak_decode'|'queue_ms',number>> & {warm?: boolean; critical_first?: boolean};
   trace?: Point[]; stages?: [number, string][]; node?: string; steps?: number[]; interval_ms?: number;
   warning?: {free: number; elapsed_ms: number}; memory_mode?: string;
   protection?: {reserve: number; seconds: number; mode: string};
@@ -15,6 +15,8 @@ export type Reading = {
 export type Report = { version: string; profile: string; parameters: Record<string, string | number>; runs: Reading[] };
 type Series = Run & { report?: Report; index?: number; current?: Reading };
 const names: Record<string, string> = {
+  matrix_alignment: 'Несовместимый размер матрицы', LoadImage: 'Загрузка референса', VAEEncode: 'Кодирование референса',
+  VAEDecodeTiled: 'Декодирование VAE по частям', ModelComputeDtype: 'Выбор точности',
   CheckpointLoaderSimple: 'Загрузчик checkpoint', UNETLoader: 'Загрузчик модели', CLIPLoader: 'Загрузчик энкодера',
   CLIPSetLastLayer: 'Слой CLIP', VAELoader: 'Загрузчик VAE', CLIPTextEncode: 'Обработка текста',
   KSampler: 'Сэмплирование', VAEDecode: 'Декодирование VAE', PreviewImage: 'Вывод изображения',
@@ -75,7 +77,10 @@ export function RunStats({ data: d, expanded = false }: { data: Reading; expande
       {d.steps && ' · ' + d.steps.join(' / ')}</b>}
     {live && last && <small>{sec(last[0])} · VRAM {size(last[1] ?? undefined)} · RAM {size(last[2])} · GPU {last[4] ?? '—'} °C</small>}
     {m.min_free != null && <small>Минимум свободной VRAM {m.min_free} МиБ
-      {m.low_ms != null && ' · дольше всего ниже резерва ' + sec(m.low_ms)}</small>}
+      {m.low_ms != null && (m.low_ms === 0 ? ' · одиночный замер ниже резерва' : ' · дольше всего ниже резерва ' + sec(m.low_ms))}</small>}
+    {m.critical_first && <small>Критический минимум при первом замере ниже резерва. Остановка без задержки.</small>}
+    {(m.peak_encode != null || m.peak_sample != null || m.peak_decode != null) &&
+      <small>Пики VRAM по системе · текст {size(m.peak_encode)} · сэмплирование {size(m.peak_sample)} · VAE {size(m.peak_decode)}</small>}
     {m.graph_ms != null && <small>Запуск движка {sec(m.engine_ms)} · граф {sec(m.graph_ms)} · выгрузка {sec(m.release_ms)}</small>}
     {m.queue_ms != null && <small>Ожидание в очереди {sec(m.queue_ms)}</small>}
     {m.switch_ms != null && <small>Подготовка к смене движка {sec(m.switch_ms)}</small>}

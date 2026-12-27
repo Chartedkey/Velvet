@@ -3,6 +3,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import time
 from contextlib import contextmanager, closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -60,20 +61,25 @@ def control_home() -> Path:
 
 
 @contextmanager
-def desktop_lease(home: Path):
+def desktop_lease(home: Path, *, wait=0):
     home.mkdir(parents=True, exist_ok=True)
     file = home / "storage.lock"
     with file.open("a+b") as handle:
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            raise StorageError("Хранилище Velvet уже открыто в другом процессе.") from error
+        deadline = time.monotonic() + wait
+        while True:
+            handle.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if time.monotonic() >= deadline:
+                    raise StorageError("Хранилище Velvet уже открыто в другом процессе. Закройте второй экземпляр и повторите запуск.") from error
+                time.sleep(0.1)
         yield
 
 

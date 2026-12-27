@@ -667,3 +667,29 @@ def test_inspect_rejects_bad_files(lab):
     result = lab.client.post(INSPECT, json=body).json()
     assert result["confirm"] and not result["profile"] and not result["ready"]
     assert not lab.events
+
+
+def test_private_notes_are_separate_from_presets_and_jobs(lab, tmp_path):
+    url = LAB + "/models/notes"
+    key = "Diffusion_Models/" + SPLIT["diffusion_model"]
+    other = "Checkpoints/" + SPLIT["diffusion_model"]
+    note = "Хорошо держит композицию.\nПутает цвета."
+    assert lab.client.get(URL).json()["notes"] == {}
+    assert lab.client.put(url, json={"key": key, "text": " " + note + " "}).json() == {key: note}
+    assert lab.client.put(url, json={"key": other, "text": "Другая"}).is_success
+    assert lab.client.put(URL, json={"models": {"fixture": payload()["binding"]}}).is_success
+    assert lab.client.get(URL).json()["notes"] == {key: note, other: "Другая"}
+    assert note not in (tmp_path / "Data" / "image-models.json").read_text(encoding="utf-8")
+    assert finish(lab, submit(lab))["status"] == "completed"
+    assert note.splitlines()[0] not in json.dumps(lab.body, ensure_ascii=False)
+    assert lab.client.put(url, json={"key": key, "text": "Новое"}).json()[key] == "Новое"
+    assert lab.client.put(url, json={"key": key, "text": ""}).json() == {other: "Другая"}
+    for invalid in ("Checkpoints/../a.safetensors", "Text_Encoders/a.safetensors", "Checkpoints/a.json"):
+        assert lab.client.put(url, json={"key": invalid, "text": note}).status_code == 422
+    assert lab.client.put(url, json={"key": key, "text": "a" * 2001}).status_code == 422
+    path = tmp_path / "Data" / "image-model-notes.json"
+    path.write_text("invalid")
+    result = lab.client.get(URL).json()
+    assert result["notes_error"] and result["models"]["fixture"]
+    assert lab.client.put(url, json={"key": key, "text": note}).status_code == 409
+    assert path.read_text() == "invalid"

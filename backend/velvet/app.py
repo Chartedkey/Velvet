@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import io
@@ -17,7 +18,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from .ai_lab import image_graphs, model_inspector, prompts
+from .ai_lab import image_graphs, model_inspector, model_notes, prompts
+from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
@@ -122,6 +124,10 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             cookie = request.cookies.get("velvet_session", "")
             if not secrets.compare_digest(cookie, token):
                 return JSONResponse({"code": "session", "message": "Обновите локальную сессию."}, 401)
+        if request.method == "POST" and request.url.path == prefix + "/lab/appearance":
+            length = request.headers.get("content-length", "")
+            if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 11 * 1024**2:
+                return JSONResponse({"code": "size", "message": "Выберите одно фото до 8 МиБ."}, 413)
         if request.method == "POST" and request.url.path == prefix + "/lab/images":
             length = request.headers.get("content-length", "")
             if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 23 * 1024**2:
@@ -610,6 +616,23 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         except EngineError as error:
             fail("test", str(error), 409)
 
+    @app.get(prefix + "/lab/appearances")
+    def list_appearances():
+        with app.state.engine.connect() as connection:
+            return {"items": [{"id": item.id, "name": item.name, "appearance": item.appearance_prompt}
+                              for item in PersonaStore(connection=connection).list()]}
+
+    @app.post(prefix + "/lab/appearance")
+    async def lab_appearance(body: AppearanceRequest):
+        image_manager()
+        try:
+            prepared = await asyncio.to_thread(body.prepare)
+            return {"id": app.state.jobs.submit_test(prepared)}
+        except EngineError as error:
+            fail("appearance", str(error), 409)
+        except ValueError:
+            fail("appearance", "Проверьте название локальной модели и выделенную область.", 422)
+
     @app.post(prefix + "/lab/prompt")
     async def lab_prompt(body: PromptRequest):
         try:
@@ -664,11 +687,23 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         except (ValueError, OSError, RuntimeError):
             fail("model_header", "Не удалось проверить заголовок Safetensors. Проверьте формат и полноту файла.", 422)
 
+    @app.put(prefix + "/lab/models/notes")
+    def update_model_note(body: model_notes.Edit):
+        try:
+            return model_notes.library(image_manager().storage, body)
+        except EngineError as error:
+            fail("model_notes", str(error), 409)
+
     @app.get(prefix + "/lab/images")
     def image_settings():
         manager = image_manager()
         try:
-            return image_graphs.describe(manager.storage)
+            result = image_graphs.describe(manager.storage)
+            try:
+                result["notes"] = model_notes.library(manager.storage)
+            except EngineError as error:
+                result["notes_error"] = str(error)
+            return result
         except (EngineError, OSError, ValueError, KeyError, TypeError):
             fail("image_library", "Проверьте Data/image-models.json и комплектные графы Velvet.", 409)
 

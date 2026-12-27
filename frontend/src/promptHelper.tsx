@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AppearanceLibrary } from './appearance';
 import { Sparkles } from 'lucide-react';
 import { ModelSelect, useRun } from './labTools';
 import type { Run } from './labTools';
@@ -54,6 +55,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply }
       {h.art === 'custom' && <label>Свой стиль<input maxLength={180} value={h.custom} disabled={disabled}
         placeholder="Например, акварель на фактурной бумаге" onChange={e => h.setCustom(e.target.value)}/></label>}
       <small className="muted">Степень творческой свободы задаёт режим обработки. Выбранный стиль имеет приоритет над стилем в тексте.</small>
+      <AppearanceLibrary disabled={disabled} current={h.appearance} apply={h.setAppearance}/>
       <label>Внешность персонажа · необязательно<textarea rows={2} maxLength={800}
         value={h.appearance} disabled={disabled} placeholder="Постоянные черты для следующих сцен в этой сессии"
         onChange={e => h.setAppearance(e.target.value)}/></label>

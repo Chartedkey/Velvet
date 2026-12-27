@@ -34,7 +34,10 @@ document.querySelectorAll('[data-action]').forEach(button => {
   };
 });
 if (element('recovery')) {
-  if (params.has('error')) {
+  if (params.has('updating')) {
+    element('title').textContent = 'Установка обновления';
+    element('status').textContent = 'Резервная копия готова. Ход установки виден в окне обновлений Velvet.';
+  } else if (params.has('error')) {
     element('title').textContent = 'Не удалось запустить Velvet';
     element('status').textContent = params.get('error');
     element('recovery').hidden = params.get('missing') !== '1';

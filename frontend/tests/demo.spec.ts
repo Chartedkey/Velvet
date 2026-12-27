@@ -285,6 +285,9 @@ test('startup error, maintenance and recovery work without a running API', async
     } } } });
   });
   await page.route('**/api/**', route => route.abort());
+  await page.goto('/starting.html?updating=1');
+  await expect(page.getByRole('heading', { name: 'Установка обновления' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Создать новую базу' })).toBeHidden();
   await page.goto('/starting.html?error=Сохранённая+база+Velvet+недоступна.&missing=1');
   await expect(page.getByText('Сохранённая база Velvet недоступна.')).toBeVisible();
   const create = page.getByRole('button', { name: 'Создать новую базу' });
@@ -336,8 +339,16 @@ test('engine catalogs separate local files, API visibility and saved Ollama sele
   const ollama = panel.getByRole('group', { name: 'Ollama', exact: true });
   const comfy = panel.getByRole('group', { name: 'ComfyUI', exact: true });
   const autoStart = panel.getByLabel('Запускать подключённый движок');
+  const stopComfy = panel.getByLabel('Останавливать ComfyUI перед подготовкой промта');
+  await expect(stopComfy).toBeChecked();
+  await stopComfy.click();
+  await expect(stopComfy).not.toBeChecked();
+  await stopComfy.click();
+  await expect(stopComfy).toBeChecked();
   await autoStart.click();
   await expect(autoStart).not.toBeChecked();
+  await expect(stopComfy).toBeDisabled();
+  await expect(stopComfy).not.toBeChecked();
   await ollama.getByText('Показать модели').click();
   await expect(ollama.getByText('Внешний сервер')).toBeVisible();
   await expect(ollama.getByText('Остановить', { exact: true })).toBeDisabled();
@@ -455,7 +466,7 @@ test('image lab imports reusable file bindings and shows a local test preview', 
       models, groups: ['Checkpoints', ...Object.values(split)].map(directory =>
         ({ directory, files: [{ name, bytes: 1073741824 }] })),
       profiles: {
-        sdxl: { label: 'SDXL', style: 'tags', slots: { checkpoint: 'Checkpoints' }, defaults: { ...common, cfg: 4.5, negative: '' } },
+        illustrious: { label: 'SDXL', style: 'tags', slots: { checkpoint: 'Checkpoints' }, defaults: { ...common, cfg: 4.5, negative: '' } },
         anima: { label: 'Anima 2B', style: 'tags', slots: split, defaults: { ...common, cfg: 4.5, negative: '' } },
         turbo: { label: 'Krea 2 Turbo', style: 'natural', slots: split, defaults: common },
       },
@@ -479,7 +490,7 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   const area = page.locator('.lab');
   await area.getByRole('button', { name: 'Изображения', exact: true }).click();
   await expect(area.getByLabel('Checkpoint')).toBeVisible();
-  await area.locator('input[type=file]').setInputFiles({
+  await area.locator('input[type=file][accept=".json,application/json"]').setInputFiles({
     name: 'models.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ models: { example: { profile: 'anima', components: files, defaults: { steps: 24 } } } })),
   });
@@ -527,12 +538,17 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   }
   await image.getByLabel('Помощник промтов').check();
   await expect(image.getByLabel('Режим обработки')).toHaveValue('adapt');
+  await image.getByLabel('Художественный стиль').selectOption('custom');
+  await image.getByLabel('Свой стиль', {exact:true}).fill('Пастель');
+  await image.getByLabel(/Внешность персонажа/).fill('Рыжая белка');
   await image.getByLabel('Описание на русском языке').fill('Зелёный лес');
   await image.getByText('Обновить список').click();
   const outgoing = page.waitForRequest('**/api/v1/lab/prompt');
   await image.getByText('Подготовить промт').click();
-  expect((await outgoing).postDataJSON()).toMatchObject({ model: 'fixture:local', style: 'natural', mode: 'adapt' });
+  expect((await outgoing).postDataJSON()).toMatchObject({ model: 'fixture:local', style: 'natural', mode: 'adapt',
+    appearance: 'Рыжая белка', art: 'custom', custom_art: 'Пастель' });
   await expect(image.getByText('A green forest.')).toBeVisible();
+  await expect(image.getByText('Выбранный стиль · Пастель')).toBeVisible();
   await expect(image.getByText('Создать изображение')).toBeDisabled();
   await page.screenshot({path: '../docs/screenshots/lab-helper.png'});
   page.once('dialog', dialog => dialog.accept());
@@ -546,6 +562,32 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   expect(submissions[1].allow_ram).toBe(true);
   await image.getByLabel('Профиль графа').selectOption('turbo');
   await expect(image.getByText(/Параметры изменились/)).toBeVisible();
+  await image.getByText('Оставить перенесённый текст', {exact:false}).click();
+  await image.getByLabel('Профиль графа').selectOption('illustrious');
+  await image.getByLabel('Checkpoint').selectOption(name);
+  await image.getByLabel('Файл референса').setInputFiles('public/portrait.webp');
+  await expect(image.getByAltText('Кадрирование референса')).toBeVisible();
+  await image.getByText('Память и совместимость', {exact:false}).click();
+  await image.getByLabel('Декодировать VAE по частям').check();
+  await image.getByLabel('Влияние референса').fill('60');
+  await image.getByLabel('Seed').fill('76');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await image.getByText('Создать изображение').click();
+  await expect.poll(() => submissions.length).toBe(3);
+  expect(submissions[2]).toMatchObject({tiled_vae:true, reference:{strength:60}, params:{seed:76}});
+  await expect(image.getByText(/Референс 60/)).toBeVisible();
+  await image.getByRole('button',{name:'Убрать',exact:true}).click();
+  await expect(image.getByAltText('Кадрирование референса')).toHaveCount(0);
+  await image.getByText('Взять последний результат').click();
+  await expect(image.getByAltText('Кадрирование референса')).toBeVisible();
+  await image.getByLabel('Файл референса').setInputFiles({
+    name: 'broken.png', mimeType:'image/png', buffer: Buffer.from('not a PNG'),
+  });
+  await expect(image.getByText(/Оставлен предыдущий референс/)).toBeVisible();
+  await image.getByLabel('Профиль графа').selectOption('anima');
+  await expect(image.getByAltText('Кадрирование референса')).toHaveCount(0);
   await area.getByRole('button', { name: 'Производительность' }).click();
   const perf = area.locator('.lab-performance');
   await perf.getByText('Обновить список').click();

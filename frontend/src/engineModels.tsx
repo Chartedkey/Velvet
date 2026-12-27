@@ -3,6 +3,7 @@ import { useState } from 'react';
 export interface Preferences {
   protection?: import('./labTools').Policy;
   auto_start: boolean;
+  stop_comfy_for_prompt?: boolean;
   monitor: boolean;
   keep_alive: number;
   stop_on_exit: boolean;

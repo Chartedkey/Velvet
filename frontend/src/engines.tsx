@@ -97,7 +97,12 @@ export function EngineSettings() {
         save={protection => void save({ protection })}/>}
       {status.preferences && <div>
         <label className="check"><input type="checkbox" checked={status.preferences.auto_start} disabled={disabled}
-          onChange={event => void save({ auto_start: event.target.checked })} />Запускать подключённый движок при запросе списка моделей</label>
+          onChange={event => void save({ auto_start: event.target.checked })} />Запускать подключённый движок для списка моделей и тестов</label>
+        <label className="check"><input type="checkbox" disabled={disabled || !status.preferences.auto_start}
+          checked={status.preferences.auto_start && (status.preferences.stop_comfy_for_prompt ?? true)}
+          onChange={event => void save({ stop_comfy_for_prompt: event.target.checked })} />Останавливать ComfyUI перед подготовкой промта</label>
+        <p className="muted fine">Velvet останавливает только свой ComfyUI с пустой очередью. При создании изображения
+          движок запустится снова. Для переключения нужен автозапуск.</p>
         <label className="check"><input type="checkbox" checked={status.preferences.stop_on_exit}
           disabled={disabled || Object.values(status.engines).some(row => row.owned)}
           onChange={event => void save({ stop_on_exit: event.target.checked })} />При выходе останавливать движки, запущенные Velvet</label>

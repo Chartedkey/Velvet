@@ -20,7 +20,7 @@ type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'p
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
-const phases: Record<string, string> = { benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
+const phases: Record<string, string> = { benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', comfy_stop: 'Остановка ComfyUI', waiting_vram: 'Проверка видеопамяти', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
   checking: 'Проверка модели и памяти', queued: 'В очереди', loading: 'Загрузка модели', generating: 'Генерация',
   releasing: 'Освобождение памяти', blocked: 'Нужна проверка', cancelled: 'Остановлено', failed: 'Ошибка', completed: 'Готово' };
 const defaults = { temperature: 0.7, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, num_ctx: 4096, num_predict: 512 };

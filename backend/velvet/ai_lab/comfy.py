@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 from PIL import Image
-from pydantic import StrictBool
+from pydantic import StrictBool, model_validator
 from websockets.asyncio.client import connect
 
 from ..engine_archive import check_space
@@ -18,8 +18,10 @@ from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, EngineError, managed_dir
 from .config import StrictModel
+from .diagnostics import execution_error
+from .reference import Reference, normalize, temporary_input
 from .guard import ImageGuard, SafetyStop
-from .image_graphs import Binding, address, build, check_nodes, library, verify_components
+from .image_graphs import Binding, address, build, check_nodes, configure_run, library, verify_components
 from .ollama import MemoryLimit
 from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE
 
@@ -33,6 +35,21 @@ class ImageTest(StrictModel):
     binding: Binding
     params: dict[str, object]
     allow_ram: StrictBool = False
+    reference: Reference | None = None
+    tiled_vae: StrictBool = False
+    cpu_encoder: StrictBool = False
+    bf16: StrictBool = False
+
+    @model_validator(mode="after")
+    def options(self):
+        profile = self.binding.profile
+        if self.reference and profile != "illustrious":
+            raise ValueError("Reference needs an SDXL checkpoint")
+        if self.cpu_encoder and (not self.allow_ram or profile not in ("moss", "krea2", "krea2_turbo", "anima")):
+            raise ValueError("CPU encoder needs split components and RAM permission")
+        if self.bf16 and (not self.allow_ram or profile not in ("krea2", "krea2_turbo")):
+            raise ValueError("BF16 needs a Krea graph and RAM permission")
+        return self
 
 
 def picture_path(storage, key):
@@ -255,7 +272,7 @@ class ImageRun:
         async with client() as api:
             await self.cleanup(api)
 
-    async def wait_image(self, api, output):
+    async def wait_image(self, api, output, graph):
         while True:
             if self.cancel.is_set():
                 return None
@@ -264,9 +281,7 @@ class ImageRun:
                 break
             await asyncio.sleep(POLL)
         if history["status"]["status_str"] != "success" or history["status"]["completed"] is not True:
-            if "out of memory" in str(history["status"]).lower():
-                raise MemoryLimit("Не хватает памяти. Уменьшите разрешение или выберите другую модель.")
-            raise EngineError("ComfyUI не завершил генерацию. Проверьте архитектуру, энкодер, VAE и квантование.")
+            raise execution_error(history["status"], self.prompt_id, graph, self.job)
         image = history["outputs"][output]["images"][0]
         if (image.get("type") != "temp" or image.get("subfolder") != ""
                 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}\.png", image["filename"])):
@@ -294,7 +309,7 @@ class ImageRun:
                 raise
             if reply.get("prompt_id") != self.prompt_id:
                 raise ValueError
-            task = asyncio.create_task(self.wait_image(api, output))
+            task = asyncio.create_task(self.wait_image(api, output, graph))
             watch = asyncio.create_task(self.rm.watch(self.job["metrics"], self.guard))
             try:
                 done, _ = await asyncio.wait((task, watch), timeout=DEADLINE, return_when=asyncio.FIRST_COMPLETED)
@@ -330,6 +345,9 @@ class ImageRun:
         dimensions = (address(graph, profile.allowed_params[key]) for key in ("width", "height"))
         size = tuple(node["inputs"][field] for node, field in dimensions)
         await asyncio.to_thread(prepare_disk, self.manager.storage, job["id"])
+        reference = await asyncio.to_thread(normalize, body.reference, size) if body.reference else None
+        if self.cancel.is_set():
+            return
         async with client() as api:
             before = time.monotonic()
             await self.start(api)
@@ -339,11 +357,9 @@ class ImageRun:
             job["phase"] = "checking"
             catalog = await asyncio.to_thread(comfy_catalog, self.manager.storage, True)
             sizes = verify_components(body.binding, catalog)
-            nodes = {}
-            for kind in sorted({node["class_type"] for node in graph.values()}):
-                nodes.update(await request(api, "/object_info/" + kind))
-            check_nodes(graph, nodes)
             needed, ram = budget(sizes, *size, body.allow_ram)
+            if body.bf16:
+                ram += (sizes["diffusion_model"] + MIB - 1) // MIB
             job["metrics"]["estimated_mib"] = needed
             sample = await self.rm.sample(job["metrics"])
             if sample["ram_free"] < ram + RAM_RESERVE:
@@ -351,7 +367,13 @@ class ImageRun:
             await self.rm.stable(needed, job["metrics"], self.guard.hint, reserve=self.guard.policy.limit)
             self.baseline = sample["gpu"]["free"]
             start = time.monotonic()
-            data = await self.submit(api, graph, profile.output)
+            with temporary_input(self.manager.storage, reference) as filename:
+                configure_run(graph, body, filename)
+                nodes = {}
+                for kind in sorted({node["class_type"] for node in graph.values()}):
+                    nodes.update(await request(api, "/object_info/" + kind))
+                check_nodes(graph, nodes)
+                data = await self.submit(api, graph, profile.output)
             if data and not self.cancel.is_set():
                 await asyncio.to_thread(store_png, self.manager.storage, job["id"], data, size)
                 job["metrics"]["render_ms"] = round((time.monotonic() - start) * 1000)

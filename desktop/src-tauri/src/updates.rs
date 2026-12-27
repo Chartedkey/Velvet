@@ -4,7 +4,7 @@ use crate::{
     trusted_local,
 };
 use serde::Serialize;
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Instant};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -19,6 +19,8 @@ struct Status {
     phase: &'static str,
     message: String,
     candidate: Option<Package>,
+    install_started: Option<Instant>,
+    checkpoints: Vec<String>,
     automatic: bool,
     has_token: bool,
     bytes: u64,
@@ -32,6 +34,8 @@ impl Default for Status {
             phase: "idle",
             message: String::new(),
             candidate: None,
+            install_started: None,
+            checkpoints: Vec::new(),
             automatic: true,
             has_token: false,
             bytes: 0,
@@ -41,6 +45,15 @@ impl Default for Status {
 }
 
 impl Status {
+    fn progress(&self) -> String {
+        if let Some(started) = self.install_started.filter(|_| self.phase == "installing") {
+            let mut steps = self.checkpoints.clone();
+            steps.push(format!("прошло {} с", started.elapsed().as_secs()));
+            return format!("{} · {}", self.message, steps.join(" · "));
+        }
+        self.message.clone()
+    }
+
     fn busy(&self) -> bool {
         matches!(self.phase, "checking" | "downloading" | "installing")
     }
@@ -133,7 +146,7 @@ pub fn update_status(
         channel: status.channel.clone(),
         phase: status.phase,
         message: if enabled() {
-            status.message.clone()
+            status.progress()
         } else {
             NO_FEED.into()
         },
@@ -258,7 +271,8 @@ fn check(app: AppHandle) -> Result<(), String> {
         match result {
             Ok(Some(update)) => {
                 status.candidate = Some(update);
-                app.state::<backend::Backend>().updater_event("available ok");
+                app.state::<backend::Backend>()
+                    .updater_event("available ok");
                 status.phase = "available";
                 status.message =
                     "Доступно обновление. Подпись будет проверена при скачивании.".into();
@@ -302,11 +316,16 @@ pub fn install_update(window: WebviewWindow) -> Result<(), String> {
         app.state::<backend::Backend>().updater_event("download ok");
         let result = perform_install(&app, candidate).await;
         if let Err(message) = result {
-            app.state::<backend::Backend>().updater_event("install error");
+            app.state::<backend::Backend>()
+                .updater_event("install error");
             let shared = app.state::<UpdaterState>();
             let mut status = shared.0.lock().unwrap();
+            status.message = if status.phase == "installing" && message == backend::STOP_TIMEOUT {
+                format!("{} Последнее состояние — {}", message, status.progress())
+            } else {
+                message.into()
+            };
             status.phase = "error";
-            status.message = message.into();
         }
     });
     Ok(())
@@ -327,6 +346,22 @@ fn restore_for_install<R: tauri::Runtime>(
         .restore_update(manifest)
         .map_err(|_| "Некорректные данные обновления.")?
         .ok_or("Релиз больше не является обновлением.")
+}
+
+pub fn install_message(app: &AppHandle, checkpoint: &str, message: &str) {
+    let shared = app.state::<UpdaterState>();
+    let mut status = shared.0.lock().unwrap();
+    if let Some(started) = status
+        .install_started
+        .filter(|_| status.phase == "installing")
+    {
+        status.checkpoints.push(format!(
+            "{} {:.1} с",
+            checkpoint,
+            started.elapsed().as_secs_f32()
+        ));
+        status.message = message.into();
+    }
 }
 
 async fn perform_install(app: &AppHandle, package: Package) -> Result<(), &'static str> {
@@ -355,10 +390,15 @@ async fn perform_install(app: &AppHandle, package: Package) -> Result<(), &'stat
     {
         let mut status = shared.0.lock().unwrap();
         status.phase = "installing";
-        status.message = "Останавливаем Velvet и запускаем установщик…".into();
+        status.checkpoints.clear();
+        status.install_started = Some(Instant::now());
+        status.message = "Проверяем активные задачи и создаём резервную копию…".into();
     }
     backend::stop_for_update(app).await?;
-    if update.install(bytes).is_err() {
+    install_message(app, "выход сервера", "Запускаем проверенный установщик…");
+    let installed =
+        tauri::async_runtime::spawn_blocking(move || update.install(bytes).is_ok()).await;
+    if !matches!(installed, Ok(true)) {
         backend::start(app);
         return Err("Установка не запустилась. Velvet снова запускает локальный сервер.");
     }

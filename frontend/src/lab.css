@@ -121,3 +121,21 @@
 .lab-series small { color:var(--muted); font-weight:400; }
 .lab-series [aria-pressed=true] { border-color:var(--accent); background:#372646; }
 .lab-performance .form-grid { align-items:start; }
+.lab-reference, .lab-tuning[open] {
+  display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--line); background: #1b1621; border-radius: 12px; padding: 14px;
+}
+.reference-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.reference-actions label.button { position: relative; display: inline-flex; cursor: pointer; overflow: hidden; }
+.reference-actions label:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.reference-actions input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.reference-frame { display: grid; grid-template-columns: minmax(70px, 30%) 1fr; gap: 16px; align-items: center; }
+.reference-frame img { width: 100%; object-fit: cover; border-radius: 8px; }
+.reference-frame input { width: 100%; min-width: 0; padding: 0; accent-color: var(--accent); }
+.reference-frame small { color: var(--muted); }
+.lab-tuning summary { color: var(--accent); cursor: pointer; font-size: .88rem; }
+.lab-tuning label { min-width: 0; }
+@media (max-width: 520px) {
+  .reference-frame { grid-template-columns: 1fr; }
+  .reference-frame img { width: 42%; justify-self: center; }
+}

@@ -83,7 +83,8 @@ class ImageLibrary(StrictModel):
     models: dict[Identifier, Binding] = Field(max_length=512)
 
 
-def validate_links(graph, output):
+def validate_links(graph, output, *, runtime=False):
+    allowed = NODES | ({"LoadImage", "VAEEncode", "VAEDecodeTiled", "ModelComputeDtype"} if runtime else set())
     seen = set()
     visiting = set()
 
@@ -94,7 +95,7 @@ def validate_links(graph, output):
             raise ValueError("Invalid workflow link")
         visiting.add(key)
         node = graph[key]
-        if node["class_type"] not in NODES or set(node) != {"class_type", "inputs"}:
+        if node["class_type"] not in allowed or set(node) != {"class_type", "inputs"}:
             raise ValueError("Unsupported workflow node")
         for item in node["inputs"].values():
             if isinstance(item, list):
@@ -247,3 +248,24 @@ def describe(storage):
                          "slots": {s: MODEL_FOLDERS[SLOTS[s][0]] for s in profile.components}}
     return {"profiles": profiles, "constraints": config.param_constraints, "models": data.models,
             "groups": comfy_catalog(storage, False)["groups"]}
+
+
+def configure_run(graph, body, filename):
+    """Only modify known ports on an already authenticated, bound graph."""
+    if body.cpu_encoder:
+        graph["2"]["inputs"]["device"] = "cpu"
+    if body.bf16:
+        sampler = graph["7"]["inputs"]
+        graph["10"] = {"class_type": "ModelComputeDtype",
+                       "inputs": {"model": sampler["model"], "dtype": "bf16"}}
+        sampler["model"] = ["10", 0]
+    if body.tiled_vae:
+        graph["8"]["class_type"] = "VAEDecodeTiled"
+        graph["8"]["inputs"].update(tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8)
+    if body.reference:
+        if not filename:
+            raise EngineError("Референс недоступен.")
+        graph["10"] = {"class_type": "LoadImage", "inputs": {"image": filename}}
+        graph["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["1", 2]}}
+        graph["7"]["inputs"]["denoise"] = (100 - body.reference.strength) / 100
+    validate_links(graph, "9", runtime=True)

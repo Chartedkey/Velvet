@@ -7,6 +7,8 @@ use tauri_plugin_shell::{
 use tokio::{sync::oneshot, time::timeout};
 use url::Url;
 
+pub const STOP_TIMEOUT: &str = "За 90 с сервер не подтвердил остановку. Установка отменена. Дождитесь завершения процесса перед повтором.";
+
 #[derive(Default)]
 pub struct Backend {
     child: Mutex<Option<CommandChild>>,
@@ -100,6 +102,7 @@ pub fn start(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<Backend>();
+        let mut ready = false;
         let mut stopped = false;
         let mut reason = None;
         while let Some(event) = events.recv().await {
@@ -115,8 +118,26 @@ pub fn start(app: &AppHandle) {
                         ));
                     } else if line == "VELVET_UPDATE=backup-error" {
                         state.result(Err("Не удалось создать резервную копию. Проверьте доступ и место в папке Backups."));
-                    } else if line == "VELVET_STOPPED" {
+                    } else if line == "VELVET_UPDATE=ready" {
+                        ready = true;
+                        crate::updates::install_message(
+                            &handle,
+                            "копия",
+                            "Копия готова. Закрываем базу и движки…",
+                        );
+                        if let Ok(url) = Url::parse(&format!(
+                            "{}/starting.html?updating=1",
+                            crate::local_origin()
+                        )) {
+                            let _ = window.navigate(url);
+                        }
+                    } else if line == "VELVET_STOPPED" && ready {
                         stopped = true;
+                        crate::updates::install_message(
+                            &handle,
+                            "освобождение хранилища",
+                            "Хранилище освобождено. Ждём выхода сервера…",
+                        );
                     } else if line == "VELVET_OPEN_UPDATES" {
                         crate::open_updates(&handle);
                     } else if let Some(message) = line.strip_prefix("VELVET_STORAGE_ERROR=") {
@@ -126,7 +147,11 @@ pub fn start(app: &AppHandle) {
                 CommandEvent::Terminated(payload) => {
                     state.child.lock().unwrap().take();
                     if stopped && payload.code == Some(0) {
-                        state.result(Ok(()));
+                        let waiter = state.halt.lock().unwrap().take();
+                        if !waiter.is_some_and(|sender| sender.send(Ok(())).is_ok()) {
+                            // Late clean exit after the installer timed out. Restore the local UI.
+                            start(&handle);
+                        }
                     } else {
                         state.result(Err("Не удалось подтвердить остановку базы Velvet."));
                         if let Some(failure) = reason {
@@ -161,11 +186,11 @@ pub async fn stop_for_update(app: &AppHandle) -> Result<(), &'static str> {
             .map_err(|_| "Управляющий канал сервера недоступен.")?;
         *waiting = Some(send);
     }
-    match timeout(Duration::from_secs(300), receive).await {
+    match timeout(Duration::from_secs(90), receive).await {
         Ok(Ok(result)) => result,
         _ => {
             state.halt.lock().unwrap().take();
-            Err("Сервер не подтвердил завершение. Перезапустите Velvet перед повтором.")
+            Err(STOP_TIMEOUT)
         }
     }
 }

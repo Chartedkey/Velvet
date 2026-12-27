@@ -53,13 +53,15 @@ class ImageGuard:
             self.since = None
             self.job.pop("warning", None)
             return
-        if self.since is None:
+        first = self.since is None
+        if first:
             self.since = now
         duration = now - self.since
         ms = round(duration * 1000)
         metrics["low_ms"] = max(metrics.get("low_ms", 0), ms)
         self.job["warning"] = {"free": free, "elapsed_ms": ms}
         if free < CRITICAL:
+            metrics["critical_first"] = first
             reason, detail = "critical_vram", f"Критический предел {CRITICAL} МиБ."
         elif duration >= self.policy.grace:
             reason = "vram_duration" if self.policy.grace else "vram_strict"
@@ -77,6 +79,12 @@ def trace(job, sample):
     if valid:
         metrics["min_free"] = min(metrics.get("min_free", gpu["free"]), gpu["free"])
         metrics["vram_total"] = gpu["total"]
+        if job["phase"] == "rendering":
+            stage = {"KSampler": "sample", "VAEDecode": "decode", "VAEDecodeTiled": "decode",
+                     "CLIPTextEncode": "encode"}.get(job.get("node"))
+            if stage:
+                key = "peak_" + stage
+                metrics[key] = max(metrics.get(key, 0), gpu["total"] - gpu["free"])
     metrics["ram_total"] = sample["ram_total"]
     stage = job.get("node") if job["phase"] == "rendering" else job["phase"]
     stage = stage or "rendering"

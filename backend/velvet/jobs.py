@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from .ai_lab.appearance import PhotoDraft
 from .ai_lab.assistant import Draft
+from .ai_lab.comparison import Comparison
 from .ai_lab.comfy import ImageTest
 from .ai_lab.performance import Benchmark, image_report, measurement, reason
 from .ai_lab.ollama import MemoryLimit
@@ -45,8 +46,8 @@ class Jobs:
             raise EngineError("Тест доступен в установленном Velvet для Windows.")
         if self.resources.state == "blocked":
             raise EngineError("Проверьте освобождение памяти в разделе «Обзор».")
-        if ((isinstance(body, Benchmark) and self.cancels)
-                or any(self.tests[k]["kind"] == "benchmark" for k in self.cancels)):
+        if ((isinstance(body, (Benchmark, Comparison)) and self.cancels)
+                or any(self.tests[k]["kind"] in ("benchmark", "comparison") for k in self.cancels)):
             raise EngineError("Для серии нужна свободная очередь. Дождитесь окончания теста.")
         if len(self.cancels) >= 4:
             raise EngineError("Очередь заполнена. Дождитесь завершения теста.")
@@ -54,7 +55,8 @@ class Jobs:
             if key not in self.cancels and len(self.tests) >= 12:
                 del self.tests[key]
         key = uuid4().hex
-        kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", Benchmark: "benchmark"}
+        kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", Benchmark: "benchmark",
+                 Comparison: "comparison"}
         job = self.tests[key] = {
             "id": key, "kind": kinds.get(type(body), "text"),
             "status": "queued", "phase": "queued", "text": "",
@@ -81,7 +83,7 @@ class Jobs:
         try:
             if isinstance(body, ImageTest):
                 job["report"] = image_report(body)
-            if isinstance(body, Benchmark):
+            if isinstance(body, (Benchmark, Comparison)):
                 await body.run(self.resources, job, cancel)
             else:
                 await self.resources.execute(job, body, cancel)

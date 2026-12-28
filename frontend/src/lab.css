@@ -221,3 +221,14 @@
   .scene-discussion { padding:10px; }
   .scene-discussion .reference-actions { gap:8px; }
 }
+
+.import-models { margin-block: 12px; overflow-wrap: anywhere; min-width: 0; }
+.import-models .lab-options { padding: 14px; border: 1px solid var(--line); border-radius: 12px; margin-top: 12px; }
+.import-models progress { width: 100%; }
+.comparison, .comparison-grid { display:grid; gap:16px; overflow-wrap:anywhere; min-width:0; grid-template-columns:minmax(0,1fr); }
+.comparison-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,340px),1fr)); align-items:start; }
+.comparison .lab-options { grid-template-columns:minmax(0,1fr); }
+.comparison article > p { white-space:pre-wrap; margin:0; line-height:1.55; }
+.comparison summary { color:var(--accent); cursor:pointer; }
+.comparison .section-title { flex-wrap:wrap; gap:8px; }
+.comparison .icon-btn { color:var(--accent); }

@@ -80,6 +80,7 @@ def launch_spec(manager, kind, allow_ram=False, conserve=False):
 class EngineManager(EngineSetup):
     def __init__(self, storage):
         super().__init__(storage)
+        self.ollama_scan = None
         self.children = {}
         self.comfy_ram = False
         self.comfy_conserve = False
@@ -123,6 +124,7 @@ class EngineManager(EngineSetup):
         result["preferences"] = self.preferences.model_dump()
         for kind, row in result["engines"].items():
             row["owned"] = self.owned(kind)
+        result["engines"]["ollama"]["models_path"] = str(self.storage.folder("models") / "LLM")
         return result
 
     def stop(self, kind, *, closing=False, prompt_cancel=None):

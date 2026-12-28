@@ -178,7 +178,7 @@ class ResourceManager:
             raise EngineError("Выберите текстовую модель с поддержкой диалога.")
         if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
             raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
-        if (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark")) and isinstance(caps, list) and "thinking" in caps:
+        if (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
         return digest, size
 
@@ -250,7 +250,7 @@ class ResourceManager:
         if cancel.is_set():
             return
         job["phase"] = "generating"
-        keep = self.engines.preferences.keep_alive
+        keep = 0 if job.get("comparison") else self.engines.preferences.keep_alive
         # Keep unvalidated model output out of the public job and event stream.
         if isinstance(body, (PhotoDraft, Draft)):
             private = {"text": "", "metrics": metrics}
@@ -307,7 +307,7 @@ class ResourceManager:
                     return
                 async with ollama.client() as api:
                     model = None
-                    if isinstance(body, (Draft, PhotoDraft)):
+                    if isinstance(body, (Draft, PhotoDraft)) or job.get("comparison"):
                         model = await self.prepare_prompt(api, body, job, cancel)
                         if cancel.is_set():
                             return

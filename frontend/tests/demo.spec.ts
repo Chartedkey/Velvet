@@ -363,6 +363,20 @@ test('engine catalogs separate local files, API visibility and saved Ollama sele
   await expect(comfy.getByText('Без сверки с API', { exact: false })).toHaveCount(0);
   if (!await comfy.locator('details[open]').count()) await comfy.locator('summary').click();
   await expect(comfy.getByText('Имя найдено в API')).toBeVisible();
+  await page.route('**/api/v1/engines/ollama/find*', route=>route.fulfill({json:{
+    scan:'test',source:'source',target:'target',reserve:100,free:600,
+    models:[{id:'one',name,bytes:500,exists:true,missing:{}},{name:'broken',issue:'Нет файла'}],
+  }}));
+  await page.route('**/api/v1/engines/ollama/import',route=>{
+    expect(route.request().postDataJSON()).toEqual({scan:'test',ids:['one']});
+    return route.fulfill({json:{count:1}});
+  });
+  await ollama.getByText('Найти и импортировать модели Ollama').click();
+  await expect(ollama.getByLabel(/broken/)).toBeDisabled();
+  await ollama.getByLabel(/уже в Velvet/).check();
+  page.once('dialog',d=>d.accept());
+  await ollama.getByText('Проверить и импортировать · 1').click();
+  await expect(ollama.getByText(/Модели доступны в Ollama/)).toBeVisible();
   await expect(ollama.getByRole('radio', { name })).toBeChecked();
 });
 
@@ -370,6 +384,10 @@ test('lab keeps local tests separate, streams a response and controls retention'
   const name = 'hf.co/example/test-GGUF:Q4_K_M';
   let preferences = { auto_start: true, stop_on_exit: true, selection: null as string | null, keep_alive: 120, monitor: true };
   const prompts: { model: string; messages: { role: string; content: string }[] }[] = [];
+  await page.route('**/api/v1/lab/ollama/notes',route=>{
+    const row=route.request().postDataJSON();
+    return route.fulfill({json:row?{[row.key]:row.text}:{}});
+  });
   let released = false;
   await page.route('**/api/v1/lab', route => route.fulfill({ json: {
     enabled: true, preferences, state: 'idle', waiting: 0, queue: [], owned: { ollama: true, comfyui: false },
@@ -391,7 +409,7 @@ test('lab keeps local tests separate, streams a response and controls retention'
     contentType: 'text/event-stream',
     body: ['running', 'completed'].map(status => 'data: ' + JSON.stringify({
       status, phase: status, text: status === 'completed' ? 'Ответ тестового сервера' : 'Ответ',
-      metrics: { tokens_s: 25, tokens: 10, peak_vram: 5010, peak_ram: 20000 },
+      metrics: { limited: true, tokens_s: 25, tokens: 10, peak_vram: 5010, peak_ram: 20000 },
     }) + '\n\n').join(''),
   }));
   await page.route('**/api/v1/lab/jobs/lab1', route => route.fulfill({ json: { deleted: true } }));
@@ -431,11 +449,44 @@ test('lab keeps local tests separate, streams a response and controls retention'
   await area.getByText('Повторить', { exact: true }).click();
   await expect.poll(() => prompts.length).toBe(3);
   expect(prompts[2]).toEqual(prompts[1]);
+  await expect(area.getByText(/Достигнут лимит токенов/)).toBeVisible();
+  await area.getByText('Продолжить ответ').click();
+  await expect.poll(()=>prompts.length).toBe(4);
+  expect(prompts[3].messages.at(-2)?.content).toBe('Ответ тестового сервера');
+  expect(prompts[3].messages.at(-1)?.content).toContain('Продолжи');
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await area.getByText('Очистить', { exact: true }).click();
   await expect(area.getByText('Ответ тестового сервера')).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 720 });
+  const other='test:12b';
+  await page.route('**/api/v1/engines/ollama/models',route=>route.fulfill({json:{catalog:{models:[name,other].map(name=>({name,bytes:500}))}}}));
+  await page.route('**/api/v1/lab/compare',route=>{
+    expect(route.request().postDataJSON()).toMatchObject({models:[name,other],question:'Вопрос',blind:true});
+    return route.fulfill({json:{id:'two'}});
+  });
+  await page.route('**/api/v1/lab/jobs/two',route=>route.fulfill({json:{}}));
+  await page.route('**/api/v1/lab/jobs/two/events',route=>route.fulfill({contentType:'text/event-stream',
+    body:'data: '+JSON.stringify({status:'completed',phase:'completed',blind:true,
+      answers:[other,name].map(name=>({name,text:'Демо',metrics:{tokens_s:42}}))})+'\n\n'}));
+  await area.getByText('Сравнение',{exact:true}).click();
+  await area.getByText('Показать модели').click();
+  for (const label of [name,other]) await area.getByLabel(label).check();
+  await area.getByLabel('Вопрос для всех моделей').fill('Вопрос');
+  await area.getByText('Сравнить ответы').click();
+  const answers=area.locator('.comparison-grid');
+  await expect(answers.getByText('Демо')).toHaveCount(2);
+  await expect(answers).not.toContainText(other);
+  await expect(answers).not.toContainText('42');
+  const star=answers.getByLabel('5 из 5').first();
+  await star.click();
+  await area.getByText('Раскрыть модели').click();
+  await expect(star).toHaveAttribute('aria-pressed','true');
+  await expect(answers).toContainText('Ответ A · '+other);
+  await answers.getByText('Добавить заметку').first().click();
+  await answers.getByRole('textbox').fill('Интересный стиль');
+  await answers.getByText('Сохранить заметку').click();
+  await expect(answers.getByText('Интересный стиль')).toBeVisible();
   await nav(page, 'Чат');
   await expect(page.getByText('Отдельное сообщение')).toHaveCount(0);
 });
@@ -647,7 +698,7 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await dialog.getByLabel('Сохранить Seed 76').check();
   await dialog.getByText('Сохранить в библиотеку').click();
   await expect(dialog).toHaveCount(0);
-  expect(prompts).toEqual([{id:'fixture',title:'Рассвет',positive:'A green forest at dawn.',negative:'close up',
+  expect(prompts).toMatchObject([{generation:expect.objectContaining({profile:expect.any(String)}),id:'fixture',title:'Рассвет',positive:'A green forest at dawn.',negative:'close up',
     face:{prompt:'Friendly smile',negative:'blur'},seed:76}]);
   await page.setViewportSize({width:390,height:844});
   await image.getByText('Мои промты').click();
@@ -736,7 +787,7 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   await dialog.getByLabel('Название промта').fill('Лес');
   await dialog.getByLabel('Название промта').press('Enter');
   await expect(dialog).toHaveCount(0);
-  expect(prompts).toEqual([{id:'fixture',title:'Лес',positive:'A green forest at dawn.',negative:'close up'}]);
+  expect(prompts).toMatchObject([{generation:expect.objectContaining({profile:expect.any(String)}),id:'fixture',title:'Лес',positive:'A green forest at dawn.',negative:'close up'}]);
   expect(submissions).toHaveLength(7);
   await area.getByRole('button', { name: 'Производительность' }).click();
   const perf = area.locator('.lab-performance');
@@ -971,6 +1022,20 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   });
   await page.route('**/api/v1/engines/ollama/models', route =>
     route.fulfill({json:{catalog:{models}}}));
+  const records: Record<string,unknown>[]=[];
+  const bookmarks: Record<string,unknown>[]=[];
+  let enabled=true;
+  await page.route('**/api/v1/lab/prompt-history',route=>{
+    const req=route.request();
+    if(req.method()==='POST') records.unshift({...req.postDataJSON(),id:String(records.length),created:new Date().toISOString()});
+    if(req.method()==='PUT') enabled=req.postDataJSON().enabled;
+    if(req.method()==='DELETE') records.length=0;
+    return route.fulfill({json:{enabled,prompts:records}});
+  });
+  await page.route('**/api/v1/lab/prompts',route=>{
+    if(route.request().method()==='POST') bookmarks.push({...route.request().postDataJSON(),id:'one'});
+    return route.fulfill({json:{prompts:bookmarks}});
+  });
   const scene = 'Лисица идёт по набережной Парижа в полный рост. Обязательно голубое платье.';
   const first = scene + ' Вечер, отражения фонарей на мокрой мостовой.';
   const second = scene + ' Фонари, сухая мостовая.';
@@ -984,6 +1049,8 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
     {proposal:{reply:'Сменим свет.',scene:edited + ' Рассвет.'}},
     {draft:{positive:positive + ', sunrise',negative:'blurry'}},
     {status:'cancelled'},
+    {proposal:{reply:'Добавим свет.',scene:first}},
+    {proposal:{reply:'Золотые отблески.',scene:second}},
   ];
   type Body = {scene:string; discussion?:{message:string; previous:unknown[]}};
   const calls: Body[] = [];
@@ -1024,6 +1091,7 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   await picker.selectOption(model);
   await button('Предложить улучшения').click();
   await expect(proposal).toHaveValue(first);
+  await expect(button('Продолжить ответ')).toBeEnabled();
   expect(calls[0]).toMatchObject({model});
   await expect(description).toHaveValue(scene);
   await expect(button('Подготовить промт')).toBeDisabled();
@@ -1088,5 +1156,34 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   await expect(area.getByLabel('Вариант промта')).toHaveCount(0);
   await expect(question).toHaveValue('');
   await expect(area.getByLabel('Промт · теги')).toHaveValue(adjusted);
+  expect(records).toContainEqual(expect.objectContaining({scene:edited,original:scene,positive:adjusted,negative:'blurry'}));
+  expect(JSON.stringify(records)).not.toContain('Добавь машину');
+  await button('Сохранить описание').click();
+  await area.getByLabel('Название промта').fill('Идея');
+  await button('Сохранить в библиотеку').click();
+  await expect(area.getByRole('dialog')).toHaveCount(0);
+  expect(bookmarks[0]).toMatchObject({scene:edited,original:scene,positive:''});
+  await button('Мои промты').click();
+  await button('История описаний').click();
+  const toggleHistory=area.getByLabel('Сохранять историю на этом компьютере');
+  await toggleHistory.click();
+  await expect(toggleHistory).not.toBeChecked();
+  await expect.poll(()=>enabled).toBe(false);
+  page.once('dialog',d=>d.accept());
+  await button('Очистить историю на диске').click();
+  await expect.poll(()=>records.length).toBe(0);
+  await button('Избранное').click();
+  await area.getByRole('searchbox').fill('набережной');
+  page.once('dialog',d=>d.accept());
+  await button('Открыть исходную идею').click();
+  await expect(description).toHaveValue(scene);
+  await expect(question).toHaveValue('');
+  await button('Предложить улучшения').click();
+  await expect(proposal).toHaveValue(first);
+  await button('Продолжить ответ').click();
+  await expect(panel.getByText('Золотые отблески.')).toBeVisible();
+  expect(calls.at(-1)?.discussion?.previous).toHaveLength(1);
+  await expect(proposal).toHaveValue(first);
+  expect(records).toHaveLength(0);
   expect(generations).toBe(0);
 });

@@ -7,7 +7,7 @@ import type { Crop, FaceFile } from './faceCrop';
 import { ReferenceInput, strength, type Reference } from './reference';
 import { ModelNote } from './modelNote';
 import { ModelWizard } from './modelWizard';
-import { PromptLibrary, type PromptText } from './promptLibrary';
+import { PromptLibrary, useArchive, type PromptText } from './promptLibrary';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
 import { API, request } from './api';
@@ -53,7 +53,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const [style, setStyle] = useState('auto');
   const image = useRun<Test>(refresh);
   const { active, result } = image;
-  const helper = usePrompt(refresh, profileId, style, JSON.stringify([modelId, files]));
+  const archive = useArchive(visible);
+  const [linked,setLinked] = useState<Pick<PromptText,'scene'|'original'>>({});
+  const helper = usePrompt(refresh, profileId, style, JSON.stringify([modelId, files]), archive);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -136,16 +138,28 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const hasNegative = 'negative' in profile.defaults;
 
   function snapshot(seed?: number): PromptText {
-    return {positive:prompt, negative:hasNegative ? negative : '', seed,
+    const settings = Object.fromEntries(Object.entries(params).filter(([key,value]) =>
+      key!=='seed' && value!=='' && key in labels && key in data.constraints));
+    const model = files[mainSlot]?.split(/[\\/]/).pop() || '';
+    return {...linked, generation:{profile:profileId,model,params:settings}, positive:prompt, negative:hasNegative ? negative : '', seed,
       face:detail ? {prompt:detail.prompt, negative:detail.negative} : undefined};
   }
-  function applyPrompt(text: PromptText) {
-    if ((prompt || negative || (text.face && reference)) &&
-        !window.confirm('Заменить текущие поля сохранённым промтом?' +
+  function resume(scene:string, original?:string) {
+    if ((helper.scene || helper.dialog.message || helper.versions.length) &&
+        !window.confirm('Открыть описание и начать новое обсуждение? Текущие реплики и варианты в сессии будут очищены.')) return;
+    helper.resume(scene, original);
+    setLibrary(undefined);
+  }
+  function applyPrompt(text: PromptText, settings=false) {
+    const extra = settings && text.generation?.profile===profileId
+      ? Object.fromEntries(Object.entries(text.generation.params).filter(([key])=>Object.hasOwn(params,key))) : {};
+    if ((settings || prompt || negative || (text.face && reference)) &&
+        !window.confirm((settings ? 'Заменить текст и параметры генерации? Выбор модели сохранится.' : 'Заменить текущие поля сохранённым промтом?') +
           (text.seed !== undefined ? ' Будет также подставлен Seed ' + text.seed + '.' : ''))) return;
     helper.setMode('original'); helper.setApplied(false);
+    setLinked({scene:text.scene,original:text.original});
     setPrompt(text.positive); setNegative(text.negative);
-    if (text.seed !== undefined) setParams({...params, seed:text.seed});
+    setParams({...params, ...extra, seed:text.seed??params.seed});
     setPendingFace(reference ? undefined : text.face);
     if (reference && text.face) {
       setReference({...reference, detail:{...reference.detail, prompt:text.face.prompt, negative:text.face.negative}});
@@ -183,7 +197,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   function submit() {
     const seed = params.seed === '' ? crypto.getRandomValues(new Uint32Array(1))[0] : Number(params.seed);
     setError(''); setNote(''); setUsedSeed(seed);
-    setUsedPrompt(manual ? undefined : snapshot(seed));
+    const used = manual ? undefined : snapshot(seed);
+    if (used?.scene) archive.record(used);
+    setUsedPrompt(used);
     setUsedScene(manual ? detail.scene : undefined);
     setUsedModel([nameOf(binding), profile?.label, tags ? 'Теги' : 'Связное описание',
       detail ? (manual ? 'Готовая сцена' : 'Сцена ' + detail.sceneStrength + ' %') + ' · Лицо ' + detail.strength + ' %' :
@@ -224,14 +240,15 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
       <div className="image-left">
         <section className="surface lab-options">
           <h2><Images size={18}/>Сцена</h2>
-          {!manual && <><PromptHelper helper={helper} disabled={disabled} selected={selectedText} canNegate={hasNegative}
+          {!manual && <><PromptHelper helper={helper} save={setLibrary} disabled={disabled} selected={selectedText} canNegate={hasNegative}
             apply={draft => {
               if ((prompt || negative) && !window.confirm('Заменить текущие поля промта подготовленным текстом?')) return;
+              setLinked(helper.description);
               setPrompt(draft.positive); setNegative(draft.negative || ''); helper.setApplied(true);
             }}/>
           <label>Промт · {tags ? 'теги' : 'описание'}
             <textarea required value={prompt} maxLength={4096} rows={3} disabled={disabled} placeholder="Опишите изображение…"
-              onChange={e => setPrompt(e.target.value)}/></label></>}
+              onChange={e => { if (!e.target.value.trim()) setLinked({}); setPrompt(e.target.value); }}/></label></>}
           {hasNegative ? <label>Негативный промт<textarea rows={2} maxLength={4096} placeholder="Необязательно"
             disabled={disabled} value={negative} onChange={e => setNegative(e.target.value)}/></label>
             : <span className="fine muted">В этом графе CFG равен 1. Негативный промт отключён.</span>}
@@ -241,9 +258,10 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
             <button type="button" className="button subtle small" disabled={disabled || !prompt.trim() || (!!detail && !detail.prompt.trim())}
               onClick={() => setLibrary(snapshot(params.seed === '' ? undefined : Number(params.seed)))}>
               <Bookmark size={15}/>Сохранить промт</button>
-            <button type="button" className="text-button" disabled={disabled} onClick={() =>
+            <button type="button" className="text-button" disabled={disabled} onClick={() => {
+              setLinked({});
               setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
-                : 'A small red cabin among pine trees in the mountains at sunrise, soft light.')}>Пример сцены</button>
+                : 'A small red cabin among pine trees in the mountains at sunrise, soft light.');}}>Пример сцены</button>
           </div>}
           {profileId === 'illustrious'
             ? <ReferenceInput value={reference} set={changeReference} width={Number(params.width)}
@@ -390,6 +408,6 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
       setNote('Новая конфигурация готова к проверке. Чтобы добавить её в «Мои модели», нажмите «Сохранить настройки модели».');
     }}/>}
     {library && <PromptLibrary draft={library === 'browse' ? undefined : library} hasNegative={hasNegative}
-      apply={applyPrompt} close={message => {setLibrary(undefined); if (message) setNote(message);}}/>}
+      profile={profileId} archive={archive} resume={resume} apply={applyPrompt} close={message => {setLibrary(undefined); if (message) setNote(message);}}/>}
   </div>;
 }

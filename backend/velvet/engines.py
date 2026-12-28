@@ -224,6 +224,7 @@ class EngineSetup:
                 raise EngineError("Сейчас нет импорта, который можно отменить.")
             self.cancel.set()
             self.running["cancellable"] = False
+            return self.running["kind"]
 
     def is_busy(self):
         with self.lock:

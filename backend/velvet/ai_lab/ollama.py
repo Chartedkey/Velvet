@@ -120,17 +120,17 @@ async def chat(api, body, job, start):
                     continue
                 data = parse(line)
                 response.raise_for_status()
-                if chunk(data, job, metrics, start):
+                if chunk(data, job, metrics, start, body["options"]["num_predict"]):
                     return
         if buf.strip():
             data = parse(buf)
             response.raise_for_status()
-            if chunk(data, job, metrics, start):
+            if chunk(data, job, metrics, start, body["options"]["num_predict"]):
                 return
     raise EngineError("Поток ответа прерван. Проверьте состояние Ollama.")
 
 
-def chunk(data, job, metrics, start):
+def chunk(data, job, metrics, start, limit=None):
     if data.get("remote_host") or data.get("remote_model"):
         raise EngineError("Облачная модель недоступна в локальном тесте.")
     part = data.get("message", {}).get("content", "")
@@ -146,5 +146,6 @@ def chunk(data, job, metrics, start):
     tokens, duration = number(data, "eval_count"), number(data, "eval_duration")
     metrics.update(prompt_tokens=number(data, "prompt_eval_count"), tokens=tokens,
                    tokens_s=round(tokens * 1e9 / duration, 2) if duration and tokens is not None else None,
-                   limited=data.get("done_reason") == "length")
+                   limited=data.get("done_reason") == "length" or (
+                       not data.get("done_reason") and limit is not None and tokens is not None and tokens >= limit))
     return True

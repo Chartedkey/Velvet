@@ -32,14 +32,27 @@ def check_capacity(sample, needed=0, hint=None, reserve=VRAM_RESERVE):
 
 
 def installed(name):
-    item = next((x for x in ollama_entries("/api/tags") if local_ollama_name(x) == name), {})
+    items = ollama_entries("/api/tags")
+    # Keep the spelling reported by the running server for show, load, chat and release.
+    matches = [item for item in items if local_ollama_name(item) == name]
+    if not matches:
+        matches = [item for item in items
+                   if (item_name := local_ollama_name(item)) and item_name.casefold() == name.casefold()]
+    if not matches:
+        raise EngineError("Выбранной модели нет в текущем списке локальных моделей Ollama. "
+                          "Обновите список. Если модель исчезла, проверьте, где Ollama хранит модели. "
+                          "Velvet запускает Ollama с папкой Models/LLM.")
+    if len(matches) != 1:
+        raise EngineError("Ollama вернула несколько совпадений. Обновите список и выберите точное имя модели.")
+    item = matches[0]
     size = number(item, "size")
     if not size:
-        raise EngineError("Выберите установленную локальную модель Ollama и обновите список.")
+        raise EngineError("Модель найдена, но Ollama не сообщила её размер или вернула 0 байт. "
+                          "Проверьте завершение загрузки в ollama list и обновите список.")
     digest = item.get("digest")
     if not isinstance(digest, str) or not digest:
         raise EngineError("Не удалось подтвердить локальную модель.")
-    return digest, size
+    return local_ollama_name(item), digest, size
 
 
 class ResourceManager:
@@ -151,10 +164,10 @@ class ResourceManager:
                     record(self.storage, "resources", "recover")
 
     async def resolve_model(self, api, body, job):
-        name = body.model
         job["phase"] = "checking"
         await self.require_owner()
-        digest, size = await asyncio.to_thread(installed, name)
+        name, digest, size = await asyncio.to_thread(installed, body.model)
+        body.model = name
         info = await ollama.call(api, "/api/show", {"model": name})
         if info.get("remote_host") or info.get("remote_model"):
             raise EngineError("Для теста доступны только локальные модели.")
@@ -165,7 +178,7 @@ class ResourceManager:
             raise EngineError("Выберите текстовую модель с поддержкой диалога.")
         if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
             raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
-        if (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark")) and isinstance(caps, list) and "thinking" in caps:
+        if (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
         return digest, size
 
@@ -185,8 +198,8 @@ class ResourceManager:
         return model
 
     async def generate(self, api, body, job, cancel, model=None):
-        name, metrics = body.model, job["metrics"]
         digest, size = model or await self.resolve_model(api, body, job)
+        name, metrics = body.model, job["metrics"]
         requested = (name, digest, body.options.num_ctx)
         if self.resident and self.resident != requested:
             job["phase"] = "releasing"
@@ -237,7 +250,7 @@ class ResourceManager:
         if cancel.is_set():
             return
         job["phase"] = "generating"
-        keep = self.engines.preferences.keep_alive
+        keep = 0 if job.get("comparison") else self.engines.preferences.keep_alive
         # Keep unvalidated model output out of the public job and event stream.
         if isinstance(body, (PhotoDraft, Draft)):
             private = {"text": "", "metrics": metrics}
@@ -294,7 +307,7 @@ class ResourceManager:
                     return
                 async with ollama.client() as api:
                     model = None
-                    if isinstance(body, (Draft, PhotoDraft)):
+                    if isinstance(body, (Draft, PhotoDraft)) or job.get("comparison"):
                         model = await self.prepare_prompt(api, body, job, cancel)
                         if cancel.is_set():
                             return

@@ -18,9 +18,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
+from . import ollama_import
 from .ai_lab import image_graphs, model_inspector, model_notes, prompts
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
+from .ai_lab.comparison import Comparison
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest, picture_path
 from .ai_lab.config import user_root, write_json
@@ -594,7 +596,10 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         jobs = app.state.jobs
         if not jobs.resources:
             return {"enabled": False}
-        return {"enabled": True, **await jobs.resources.status(),
+        state = await jobs.resources.status()
+        if any(jobs.tests[k].get("blind") for k in jobs.cancels):
+            state.update(resident=None, loaded=None)
+        return {"enabled": True, **state,
                 "preferences": app.state.engine_setup.preferences.model_dump(),
                 "queue": [{"id": key, "phase": jobs.tests[key]["phase"]} for key in jobs.cancels]}
 
@@ -615,6 +620,13 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             return {"id": app.state.jobs.submit_test(body)}
         except EngineError as error:
             fail("test", str(error), 409)
+
+    @app.post(prefix + "/lab/compare")
+    async def compare_models(body: Comparison):
+        try:
+            return {"id": app.state.jobs.submit_test(body)}
+        except EngineError as error:
+            fail("comparison", str(error), 409)
 
     @app.get(prefix + "/lab/appearances")
     def list_appearances():
@@ -676,6 +688,28 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     def delete_prompt(key: str):
         return prompt_library(delete=key)
 
+    def prompt_history(**changes):
+        try:
+            return prompts.history(image_manager().storage, **changes)
+        except prompts.LibraryError as error:
+            fail("prompt_history", str(error), 409)
+
+    @app.get(prefix + "/lab/prompt-history")
+    def recent_prompts():
+        return prompt_history()
+
+    @app.post(prefix + "/lab/prompt-history")
+    def record_prompt(body: prompts.HistoryText):
+        return prompt_history(add=body)
+
+    @app.put(prefix + "/lab/prompt-history")
+    def configure_history(body: prompts.HistorySetting):
+        return prompt_history(enabled=body.enabled)
+
+    @app.delete(prefix + "/lab/prompt-history")
+    def clear_history():
+        return prompt_history(clear=True)
+
     @app.post(prefix + "/lab/models/inspect")
     def inspect_image_model(body: model_inspector.Selection):
         manager = image_manager()
@@ -691,6 +725,20 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     def update_model_note(body: model_notes.Edit):
         try:
             return model_notes.library(image_manager().storage, body)
+        except EngineError as error:
+            fail("model_notes", str(error), 409)
+
+    @app.get(prefix + "/lab/ollama/notes")
+    def list_text_notes():
+        try:
+            return model_notes.library(image_manager().storage, text_models=True)
+        except EngineError as error:
+            fail("model_notes", str(error), 409)
+
+    @app.put(prefix + "/lab/ollama/notes")
+    def update_text_note(body: model_notes.TextEdit):
+        try:
+            return model_notes.library(image_manager().storage, body, text_models=True)
         except EngineError as error:
             fail("model_notes", str(error), 409)
 
@@ -775,14 +823,30 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         except (EngineError, OSError) as error:
             fail("engine_setup", engine_issue(error), 409)
 
+    def import_operation(operation, *args):
+        try:
+            return operation(image_manager(), *args)
+        except EngineError as error:
+            fail("ollama_import", str(error), 409)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            fail("ollama_import", "Проверьте папки, свободное место и доступ к файлам. Повторите поиск.", 409)
+
+    @app.post(prefix + "/engines/ollama/find")
+    def find_ollama(browse: bool = False):
+        return import_operation(ollama_import.scan, browse)
+
+    @app.post(prefix + "/engines/ollama/import")
+    def import_ollama(body: ollama_import.Selection):
+        return import_operation(ollama_import.transfer, body)
+
     @app.post(prefix + "/engines/cancel")
     def cancel_engine_import():
         manager = app.state.engine_setup
         if manager is None:
             fail("desktop_required", "Управление движками доступно в установленном Velvet для Windows.", 404)
         try:
-            manager.request_cancel()
-            record(storage, "comfyui", "cancel")
+            kind = manager.request_cancel()
+            record(storage, kind, "cancel")
             return {"message": "Отменяем импорт…"}
         except EngineError as error:
             fail("engine_setup", engine_issue(error), 409)

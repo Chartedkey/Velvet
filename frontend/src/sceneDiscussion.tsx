@@ -15,16 +15,16 @@ export function useDiscussion(scene: string, setScene: (value: string) => void, 
   const source = JSON.stringify([settings, scene]);
   const stale = !!candidate && candidate.source !== source;
 
-  function send(ask: Ask) {
+  function send(ask: Ask, followUp = '') {
     const current = (candidate?.scene ?? scene).trim();
-    const question = message.trim() || 'Что можно уточнить или улучшить в этой сцене?';
+    const question = followUp || message.trim() || 'Что можно уточнить или улучшить в этой сцене?';
     const previous = context?.source === source ? context.pairs : [];
     ask(current, {message: question, previous}, result => {
       const exchange = {message: question, reply: result.reply};
       setHistory([...history, exchange].slice(-20));
       setContext({source, pairs: [...previous, exchange].slice(-2)});
       setMessage('');
-      setCandidate(result.scene.trim() === scene.trim() ? undefined : {scene: result.scene, source});
+      if (!followUp) setCandidate(result.scene.trim() === scene.trim() ? undefined : {scene: result.scene, source});
     });
   }
   function accept() {
@@ -44,7 +44,7 @@ export function useDiscussion(scene: string, setScene: (value: string) => void, 
     setHistory([]);
     setMessage('');
   }
-  return {open, setOpen, history, message, setMessage, candidate, setCandidate, send, accept, reject, stale, reset};
+  return {open, setOpen, canContinue: context?.source === source, history, message, setMessage, candidate, setCandidate, send, accept, reject, stale, reset};
 }
 
 export function SceneDiscussion({dialog: d, ask, disabled, available}: {
@@ -67,7 +67,9 @@ export function SceneDiscussion({dialog: d, ask, disabled, available}: {
     {!!d.history.length && <div ref={log} className="scene-log" role="log" aria-label="Реплики о сцене" tabIndex={0}>
       {d.history.map(({message, reply}, i) => <div key={i}>
         <div className="lab-turn user"><b>Вы</b>{message}</div>
-        <div className="lab-turn"><b>Помощник</b>{reply}</div>
+        <div className="lab-turn"><b>Помощник</b>{reply}
+          {reply.length>=2400 && <small className="lab-alert">Достигнут предел длины реплики. Можно запросить продолжение.</small>}
+        </div>
       </div>)}
     </div>}
     {candidate && <>
@@ -94,6 +96,8 @@ export function SceneDiscussion({dialog: d, ask, disabled, available}: {
     <div className="reference-actions">
       <button type="button" className="button subtle small" disabled={!canSend} onClick={() => d.send(ask)}>
         <Send size={15}/>{!d.message.trim() && !d.history.length ? 'Предложить улучшения' : 'Отправить'}</button>
+      {d.canContinue && <button type="button" className="text-button" disabled={!available || disabled || !!d.message || (candidate && !candidate.scene.trim())}
+        onClick={() => d.send(ask, 'Продолжи предыдущий ответ с места остановки без повторений. Описание сцены оставь прежним.')}>Продолжить ответ</button>}
       <small className="muted">Ctrl + Enter</small>
     </div>
   </section>;

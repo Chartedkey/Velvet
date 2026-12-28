@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
 import { request } from './api';
 import { ProtectionSettings } from './labTools';
+import { OllamaImport } from './ollamaImport';
 import { ModelList } from './engineModels';
 import type { Catalog, Preferences } from './engineModels';
 
 type Kind = 'ollama' | 'comfyui';
-type Action = 'install' | 'attach' | 'discover' | 'open' | 'probe' | 'start' | 'restart' | 'stop' | 'models' | 'scan';
+type Action = 'import' | 'install' | 'attach' | 'discover' | 'open' | 'probe' | 'start' | 'restart' | 'stop' | 'models' | 'scan';
 interface Engine {
   path: string | null;
   target: string;
   version: string | null;
   endpoint: string;
+  models_path?: string;
   owned: boolean;
   status: 'connected' | 'missing' | 'detected' | 'unconfigured';
 }
-interface Operation { kind: Kind; action: Action; cancellable: boolean }
+interface Operation { kind: Kind; action: Action; cancellable: boolean; processed?:number; total?:number }
 type EngineStatus = { enabled: false } | { enabled: true; preferences: Preferences; engines: Record<Kind, Engine>; operation: Operation | null };
 const names = { ollama: 'Ollama', comfyui: 'ComfyUI' } as const;
 const labels = {
@@ -125,6 +127,7 @@ export function EngineSettings() {
           </div>}
           <dl className="diagnostics storage-paths">
             <dt>Каталог</dt><dd>{engine.path ?? engine.target}</dd>
+            {engine.models_path && <><dt>Модели Velvet</dt><dd>{engine.models_path}</dd></>}
             <dt>Версия установки</dt><dd>{engine.version ?? (engine.status === 'connected' ? 'Нет данных в метаданных установки' : '—')}</dd>
             <dt>Локальный API</dt><dd>{engine.endpoint}</dd>
           </dl>
@@ -150,6 +153,17 @@ export function EngineSettings() {
               {kind === 'comfyui' && <button className="button subtle small" disabled={disabled}
                 onClick={() => void run(kind, 'scan')}>Проверить папки без запуска</button>}
             </div>
+            {kind === 'ollama' && <OllamaImport disabled={disabled}
+              progress={operation?.total ? (operation.processed ?? 0)/operation.total : undefined}
+              setPending={start=>{setPending(start?{kind,action:'import'}:null); setCancelling(false); setNotice(''); setError('');}}
+              refresh={async ()=>{
+                setCatalogs(prev=>({...prev,ollama:undefined}));
+                try {
+                  const {catalog} = await request<{catalog:Catalog}>('/engines/ollama/models','POST');
+                  setCatalogs(prev=>({...prev,ollama:catalog}));
+                  return 'models' in catalog ? catalog.models.map(m=>m.name) : [];
+                } catch (e) {setError((e as Error).message); return [];}
+              }}/>}
             {kind === 'ollama' && !catalog && status.preferences.selection &&
               <p className="muted fine">Для теста выбрана {status.preferences.selection}</p>}
             {catalog && <ModelList catalog={catalog} selected={status.preferences.selection}

@@ -3,6 +3,7 @@ import { AppearanceLibrary } from './appearance';
 import { type Ask, SceneDiscussion, useDiscussion } from './sceneDiscussion';
 import { MessageCircle, Sparkles } from 'lucide-react';
 import { ModelSelect, useRun } from './labTools';
+import type { PromptText, useArchive } from './promptLibrary';
 import type { Run } from './labTools';
 
 const styles: Record<string, string> = {
@@ -13,18 +14,31 @@ const styles: Record<string, string> = {
 type Draft = { positive: string; negative?: string };
 
 type Version = {
-  scene: string; draft: Draft; settings: string; number: number;
+  scene: string; original?: string; draft: Draft; settings: string; number: number;
   options: {mode: string; art: string; customArt: string; appearance: string; negative: boolean; weights: boolean};
 };
 type Response = Run & { draft?: Draft; proposal?: { reply: string; scene: string } };
 
-export function usePrompt(refresh: () => void, profile: string, style: string, signature: string) {
+export function usePrompt(refresh: () => void, profile: string, style: string, signature: string, archive:ReturnType<typeof useArchive>) {
   const [mode, setMode] = useState('original');
   const [art, setArt] = useState('auto');
   const [custom, setCustom] = useState('');
   const [appearance, setAppearance] = useState('');
   const customArt = art === 'custom' ? custom.trim() : '';
-  const [scene, setScene] = useState('');
+  const [scene, changeScene] = useState('');
+  const [original, setOriginal] = useState<string>();
+  const description = {scene, original};
+  function setScene(value:string) {
+    setOriginal(undefined);
+    changeScene(value);
+  }
+  function accept(value:string) {
+    const first = original ?? scene;
+    const source = first===value ? undefined : first;
+    setOriginal(source);
+    changeScene(value);
+    archive.record({scene:value, original:source, positive:'',negative:''});
+  }
   const [model, setModel] = useState('');
   const [negative, setNegative] = useState(false);
   const [emphasis, setEmphasis] = useState(false);
@@ -37,18 +51,20 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   const run = useRun<Response>(refresh);
   const source = JSON.stringify([mode, model, profile, style, signature, art, customArt, appearance]);
   const settings = JSON.stringify([source, negative, weights]);
-  const dialog = useDiscussion(scene, setScene, source);
+  const dialog = useDiscussion(scene, accept, source);
   const current = versions[index];
   const stale = !!current && (current.settings !== settings || current.scene !== scene);
   const base = {profile, model, mode, style, art, custom_art: customArt, appearance};
   function remember(draft: Draft) {
-    const version = {scene, draft, settings,
+    archive.record({...description, positive:draft.positive, negative:draft.negative??''});
+    const version = {...description, draft, settings,
       options: {mode, art, customArt, appearance, negative, weights}, number: (versions[0]?.number ?? 0) + 1};
     setVersions([version, ...versions].slice(0, 10));
     setIndex(0);
     setApplied(false);
   }
   function start(canNegate: boolean) {
+    archive.record({...description, positive:'', negative:''});
     setAsking(false);
     void run.start('/lab/prompt', {...base, scene, negative: canNegate && negative, weights}, result => {
       if (result.draft) remember(result.draft);
@@ -58,13 +74,14 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     art !== current.options.art || customArt !== current.options.customArt || appearance !== current.options.appearance ||
     negative !== current.options.negative || (canWeight && weights !== current.options.weights));
   const ask: Ask = (working, discussion, receive) => {
+    archive.record({...description, positive:'', negative:''});
     setAsking(true);
     void run.start('/lab/prompt', {...base, scene: working, discussion}, result => {
       if (result.proposal) receive(result.proposal);
     });
   };
   function reset() {
-    if (!window.confirm('Очистить обсуждение и историю вариантов? Описание сцены и поля генерации сохранятся.')) return;
+    if (!window.confirm('Очистить обсуждение и варианты этой сессии? Описание, поля генерации и история на диске сохранятся.')) return;
     dialog.reset();
     setVersions([]);
     setIndex(0);
@@ -85,10 +102,17 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     setNegative(saved.negative);
     setEmphasis(saved.weights);
     dialog.reset();
-    setScene(current.scene);
+    changeScene(current.scene);
+    setOriginal(current.original);
     setApplied(false);
   }
-  return { art, setArt, custom, setCustom, appearance, setAppearance, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
+  function resume(value:string, first?:string) {
+    dialog.reset(); dialog.setOpen(true);
+    if (mode==='original') setMode('adapt');
+    run.clear(); changeScene(value); setOriginal(first); setApplied(false);
+    setVersions([]); setIndex(0);
+  }
+  return { resume, description, archive, art, setArt, custom, setCustom, appearance, setAppearance, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
     canWeight, weights, setEmphasis, dialog, ask, asking, versions, index, current, reset, choose, restore, canRestore, remember,
     stale, applied, setApplied, ready: mode === 'original' || (applied && !stale && !(dialog.open && (dialog.candidate || dialog.message.trim()))) };
 }
@@ -122,9 +146,9 @@ function EditDraft({draft, disabled, save}: {draft: Draft; disabled: boolean; sa
   </>;
 }
 
-export function PromptHelper({ helper: h, disabled, selected, canNegate, apply }: {
+export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, save }: {
   helper: ReturnType<typeof usePrompt>; disabled: boolean; selected?: string | null; canNegate: boolean;
-  apply: (draft: Draft) => void;
+  save: (text: PromptText) => void; apply: (draft: Draft) => void;
 }) {
   const { run } = h;
   const draft = h.current?.draft;
@@ -158,7 +182,14 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply }
         onChange={e => h.setAppearance(e.target.value)}/></label>
       <label>Описание на русском языке<textarea rows={3} maxLength={4096} value={h.scene} disabled={disabled}
         placeholder="Например, домик среди заснеженных сосен на рассвете" onChange={e => h.setScene(e.target.value)}/></label>
-      <ModelSelect value={h.model} set={h.setModel} disabled={disabled} selected={selected}/>
+      <div className="reference-actions">
+        <button type="button" className="text-button" disabled={disabled || !h.scene.trim()}
+          onClick={()=>save({...h.description,positive:'',negative:''})}>Сохранить описание</button>
+        <small className="muted">{h.archive.enabled ? 'История включена · описания и промты сохраняются локально' :
+          h.archive.enabled===false ? 'История отключена' : 'Проверяем историю…'} · Мои промты → История описаний</small>
+      </div>
+      {h.archive.error && <small role="alert">История недоступна. {h.archive.error}</small>}
+      <ModelSelect value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
       {h.dialog.open && <SceneDiscussion dialog={h.dialog} disabled={disabled} available={available} ask={h.ask}/>}
       {h.canWeight && <div>
         <label className="check"><input type="checkbox" checked={h.weights} disabled={disabled}

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Activity, ArrowUp, Check, Copy, Cpu, Database, FlaskConical, Gauge, HardDrive, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
 import { Performance, RunStats } from './performance';
 import type { Reading } from './performance';
+import { Comparison } from './comparison';
+import { ModelNote } from './modelNote';
 import { ImageLab } from './imageLab';
 import { API, request } from './api';
 import type { Preferences } from './engineModels';
@@ -20,10 +22,10 @@ type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'p
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
-const phases: Record<string, string> = { benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', comfy_stop: 'Остановка ComfyUI', waiting_vram: 'Проверка видеопамяти', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
+const phases: Record<string, string> = { comparison: 'Сравнение моделей', benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', comfy_stop: 'Остановка ComfyUI', waiting_vram: 'Проверка видеопамяти', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
   checking: 'Проверка модели и памяти', queued: 'В очереди', loading: 'Загрузка модели', generating: 'Генерация',
   releasing: 'Освобождение памяти', blocked: 'Нужна проверка', cancelled: 'Остановлено', failed: 'Ошибка', completed: 'Готово' };
-const defaults = { temperature: 0.7, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, num_ctx: 4096, num_predict: 512 };
+const defaults = { temperature: 0.7, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, num_ctx: 4096, num_predict: 1024 };
 const fields = [
   ['temperature', 'Температура', 0, 2, 0.05, 'Чем выше значение, тем разнообразнее ответ.'],
   ['top_p', 'Top P', 0.01, 1, 0.01, 'Суммарная вероятность группы выбираемых токенов.'],
@@ -168,8 +170,16 @@ function Stats({ metrics: m }: { metrics: Metrics }) {
 }
 
 export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => void; visible: boolean }) {
-  const [tab, setTab] = useState<'overview' | 'text' | 'images' | 'performance'>('overview');
+  const [tab, setTab] = useState<'overview' | 'text' | 'images' | 'compare' | 'performance'>('overview');
   const [latest, setLatest] = useState<Reading>();
+  const [notes,setNotes] = useState<Record<string,string>>({});
+  const [notesError,setNotesError] = useState('');
+  useEffect(()=>{
+    if (lab.snapshot?.enabled && (tab==='text' || tab==='compare')) {
+      void request<Record<string,string>>('/lab/ollama/notes').then(data=>{setNotes(data); setNotesError('');})
+        .catch(e=>setNotesError(e.message));
+    }
+  },[lab.snapshot?.enabled,tab]);
   const [models, setModels] = useState<Model[]>();
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
@@ -254,9 +264,9 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
   function clear() {
     setHistory([]); setIssue(''); setFeedback(''); setResult(undefined); setDraft(''); setCopied(false);
   }
-  function send(retry = false) {
+  function send(retry = false, followUp = '') {
     const turns = retry ? history.slice(0, -2) : history;
-    const text = retry ? history.at(-2)?.content || '' : draft;
+    const text = retry ? history.at(-2)?.content || '' : followUp || draft;
     if (!model || disabled || unavailable || !text.trim()) return;
     if (options.num_predict >= options.num_ctx) {
       setIssue('Лимит ответа должен быть меньше контекста.'); return;
@@ -294,11 +304,14 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
           <button aria-pressed={tab === 'overview'} onClick={() => setTab('overview')}>Обзор</button>
           <button aria-pressed={tab === 'text'} onClick={() => setTab('text')}>Текст</button>
           <button aria-pressed={tab === 'images'} onClick={() => setTab('images')}>Изображения</button>
+          <button aria-pressed={tab === 'compare'} onClick={() => setTab('compare')}>Сравнение</button>
           <button aria-pressed={tab === 'performance'} onClick={() => setTab('performance')}>Производительность</button>
           <button className="lab-link" onClick={settings}>Настройки движков</button>
         </div>
         {s.gpu.source !== 'nvml' && <p className="lab-alert">Нет данных NVML. Для запуска теста нужен доступ к видеокарте NVIDIA. Проверьте драйвер.</p>}
         {s.state === 'blocked' && <p className="lab-alert">Запуск приостановлен. Освободите память и нажмите «Проверить заново» в обзоре.</p>}
+        <Comparison visible={tab==='compare'} blocked={s.state==='blocked' || s.gpu.source!=='nvml' || !!s.queue.length}
+          refresh={refresh} notes={notes} saved={setNotes} notesError={notesError}/>
         <Performance visible={visible && tab === 'performance'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml' || !!s.queue.length}
           refresh={refresh} selected={model} latest={latest}/>
         <ImageLab selectedText={model} onReading={setLatest} visible={visible && tab === 'images'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={refresh} />
@@ -324,6 +337,8 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
               : models?.length === 0 ? 'Установленных моделей нет' : models && name ? 'Модель недоступна' : 'Выбор из настроек'}</span>
           </div>
           {changed && <p className="lab-alert">Модель изменилась. Верните прежнюю модель или очистите диалог перед отправкой.</p>}
+          {name && (notesError ? <small role="alert">{notesError}</small>
+            : <ModelNote key={name} ollama file={name} text={notes[name]??''} saved={setNotes}/>)}
           <form className="lab-text" onSubmit={event => { event.preventDefault(); send(); }}>
             <section className="surface lab-chat">
               <div className="lab-log" ref={log} role="log" aria-label="Тестовый диалог">
@@ -338,7 +353,14 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
                 {question && <><div className="lab-turn user"><b>Вы</b><p>{question}</p></div>
                   <div className="lab-turn"><b>{phases[result?.phase || 'queued']}</b><p>{result?.text || '…'}</p></div></>}
               </div>
+              {result?.status === 'failed' && result.text && <details className="lab-turn">
+                <summary>Незавершённый ответ · в диалог не добавлен</summary><p>{result.text}</p>
+              </details>}
+              {result?.status === 'completed' && result.metrics.limited &&
+                <small className="lab-alert" role="status">Достигнут лимит токенов. Продолжите ответ или увеличьте «Лимит ответа» и повторите вопрос.</small>}
               {!!history.length && <div className="actions lab-tools">
+                <button type="button" className="text-button" disabled={disabled || unavailable || !!draft}
+                  onClick={() => send(false, 'Продолжи прерванный ответ с места остановки без повторения предыдущего текста.')}>Продолжить ответ</button>
                 <button type="button" className="text-button" disabled={disabled || unavailable} onClick={() => send(true)}><RefreshCw size={14} />Повторить</button>
                 <button type="button" className="text-button" disabled={disabled} onClick={() => {
                   void navigator.clipboard.writeText(last || '').then(() => setCopied(true)).catch(() => setIssue('Буфер обмена недоступен.'));

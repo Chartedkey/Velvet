@@ -47,7 +47,7 @@ def lab(tmp_path, monkeypatch):
             if s.error == "offload":
                 item["size_vram"] = 0
             if self.path == "/api/tags":
-                return self.send({"models": [item]})
+                return self.send({"models": getattr(s, "tags", [item])})
             assert self.path == "/api/ps"
             self.send({"models": [item] if s.loaded else []})
 
@@ -326,6 +326,38 @@ def comfy_process(lab, monkeypatch):
     monkeypatch.setattr(engine_runtime, "read_api", lambda kind, path: lab.queue)
     monkeypatch.setattr(engine_runtime, "owns_listener", lambda process, port: process is child and port == 8188)
     return stopped
+
+
+@pytest.mark.parametrize("name", [
+    "hf.co/Example/Long-Model-Name-9B-Uncensored-NEO-IMATRIX-MAX-MTP-i1-GGUF:Q6_K",
+    "hf.co/Example/Model-X-12B-v1-GGUF:Q4_K_M",
+    "example:12b",
+])
+def test_prompt_uses_current_local_tag_for_all_ollama_calls(lab, name):
+    lab.tags = [{"name": name, "model": name, "size": 7558902869, "digest": "xyz"}]
+    original = lab.client.post("/api/v1/engines/ollama/models").json()["catalog"]["models"][0]
+    assert original["name"] == name
+    lab.tags[0]["name"] = lab.tags[0]["model"] = name.lower()
+    result = finish(lab, submit_prompt(lab, original["name"]))
+    assert result["status"] == "completed"
+    assert lab.client.post(LAB + "/recover").is_success
+    assert [path for path, _ in lab.requests] == ["/api/show", "/api/generate", "/api/chat", "/api/generate"]
+    assert all(body["model"] == name.lower() for _, body in lab.requests)
+
+
+@pytest.mark.parametrize(("tags", "message"), [
+    ([], "нет в текущем списке"),
+    ([{"name": MODEL.replace("Q4_K_M", "Q5_K_M")}], "нет в текущем списке"),
+    ([{"name": MODEL.lower(), "remote_host": "example.org"}], "нет в текущем списке"),
+    ([{"name": MODEL.lower()}, {"name": MODEL.upper()}], "несколько совпадений"),
+    ([{"name": MODEL, "size": 0}], "размер"),
+    ([{"name": MODEL, "size": None}], "размер"),
+])
+def test_prompt_invalid_catalog_keeps_comfy_running(lab, comfy_process, tags, message):
+    lab.tags = [{"digest": "xyz", "size": 7558902869, **tag} for tag in tags]
+    result = finish(lab, submit_prompt(lab))
+    assert result["status"] == "failed" and message in result["error"]
+    assert not lab.requests and not comfy_process.is_set()
 
 
 def test_prompt_releases_owned_comfy_before_loading_and_waits_for_vram(lab, comfy_process, monkeypatch):

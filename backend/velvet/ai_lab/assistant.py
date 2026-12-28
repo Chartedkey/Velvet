@@ -17,7 +17,7 @@ Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 class Exchange(StrictModel):
     message: Line
-    reply: Line
+    reply: str = Field(min_length=1, max_length=2400)
 
 
 class Discussion(StrictModel):
@@ -53,7 +53,7 @@ class Draft(TextRequest):
 
     def fields(self):
         if self.discuss:
-            return {"reply": {"type": "string", "maxLength": 600},
+            return {"reply": {"type": "string", "maxLength": 2400},
                     "scene": {"type": "string", "maxLength": 4096}}
         fields = {"positive": {"type": "string"}}
         if self.negative:
@@ -74,8 +74,10 @@ class Draft(TextRequest):
 
     def preview(self, job):
         try:
+            if job["metrics"].get("limited"):
+                raise EngineError("Достигнут лимит токенов. Сократите запрос или попросите краткий ответ и повторите.")
             draft = json.loads(job["text"])
-            if (job["metrics"].get("limited") or not isinstance(draft, dict)
+            if (not isinstance(draft, dict)
                     or set(draft) != set(self.fields())):
                 raise ValueError
             if self.weights:
@@ -84,7 +86,7 @@ class Draft(TextRequest):
                     raise ValueError
                 draft["positive"] = emphasize(positive, draft.pop("emphasis"))
             for key, value in draft.items():
-                if (not isinstance(value, str) or len(value) > (600 if key == "reply" else 4096)
+                if (not isinstance(value, str) or len(value) > (2400 if key == "reply" else 4096)
                         or (key != "negative" and not value.strip())
                         or any(ord(c) < 32 and c not in "\r\n\t" for c in value)):
                     raise ValueError
@@ -176,7 +178,7 @@ class PromptRequest(StrictModel):
         discussion = self.discussion
         system = (
             f"Help plan an image for {label} ({style}). Respond in Russian as JSON. "
-            "reply: briefly answer the latest request, suggest a concrete improvement or ask one useful question. "
+            "reply: use short complete sentences, finish your thought. Briefly answer the latest request, suggest a concrete improvement or ask one useful question. "
             "scene: the complete revised Russian scene, ready to edit, with no commentary, questions or prompt syntax. "
             "Use the supplied scene as the current source of truth. Previous turns only resolve references. "
             "Apply the latest requested changes; never reintroduce rejected details. If asked to change only one "
@@ -192,4 +194,4 @@ class PromptRequest(StrictModel):
         current = json.dumps({**context, "request": discussion.message}, ensure_ascii=False)
         messages.append(Turn(role="user", content=current))
         return Draft(model=self.model, system=system, negative=False, discuss=True, messages=messages,
-                     options=Options(temperature=0.55 if self.mode == "creative" else 0.3, num_predict=1200))
+                     options=Options(temperature=0.55 if self.mode == "creative" else 0.3, num_predict=2048))

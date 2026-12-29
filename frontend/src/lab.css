@@ -232,3 +232,15 @@
 .comparison summary { color:var(--accent); cursor:pointer; }
 .comparison .section-title { flex-wrap:wrap; gap:8px; }
 .comparison .icon-btn { color:var(--accent); }
+
+.scene-plan, .scene-person { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; min-width:0; }
+.scene-projects, .scene-person { border:1px solid var(--line); background:#211a29; border-radius:12px; padding:12px; overflow-wrap:anywhere; }
+.scene-projects summary { cursor:pointer; color:var(--accent); }
+.scene-projects > div { margin-top:12px; }
+.scene-projects small { display:block; }
+.scene-projects p { margin:5px 0; font-size:.86rem; }
+.scene-field { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) auto; align-items:end; }
+.scene-field [aria-pressed=true] { color:var(--accent); background:#49365a; }
+.scene-field .icon-btn { align-self:end; }
+.scene-change { display:flex; align-items:flex-start; gap:8px; overflow-wrap:anywhere; }
+.scene-change span { flex:1; min-width:0; }

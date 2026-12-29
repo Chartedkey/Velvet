@@ -436,11 +436,13 @@ test('lab keeps local tests separate, streams a response and controls retention'
   await expect.poll(() => preferences.selection).toBe(name);
   expect(preferences.keep_alive).toBe(300);
   const input = area.getByLabel('Тестовое сообщение');
+  await area.getByLabel(/Продолжать ответ при достижении лимита/).check();
   await input.fill('Отдельное сообщение');
   await input.press('Enter');
   await expect(area.getByText('Ответ тестового сервера')).toBeVisible();
   await expect(area.getByText('25 ток/с')).toBeVisible();
   expect(prompts[0].model).toBe(name);
+  expect(prompts[0]).toMatchObject({auto_continue:true});
   await page.screenshot({path: '../docs/screenshots/lab-text.png'});
   await input.fill('Продолжение');
   await input.press('Enter');
@@ -1185,5 +1187,135 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   expect(calls.at(-1)?.discussion?.previous).toHaveLength(1);
   await expect(proposal).toHaveValue(first);
   expect(records).toHaveLength(0);
+  expect(generations).toBe(0);
+});
+
+test('co-creation from a first message, optional card, cast, undo, private project and final prompt', async ({page})=>{
+  const model='demo:7b';
+  const file='demo.safetensors';
+  await page.route('**/api/v1/lab',route=>route.fulfill({json:{
+    enabled:true,preferences:{keep_alive:900,selection:model},state:'idle',queue:[],owned:{},ram_total:65536,
+    ram_free:45000,cpu:7,disk_free:270000,vram_reserve:1024,ram_reserve:8192,
+    gpu:{source:'nvml',total:12288,free:10240,name:'GPU · тест'},
+  }}));
+  let generations=0;
+  await page.route('**/api/v1/lab/images',route=>{
+    if(route.request().method()==='POST') generations++;
+    return route.fulfill({json:{models:{demo:{profile:'illustrious',components:{checkpoint:file},defaults:{}}},
+      profiles:{illustrious:{label:'SDXL',style:'tags',slots:{checkpoint:'Checkpoints'},defaults:{seed:0,negative:''}}},
+      groups:[{directory:'Checkpoints',files:[{name:file,bytes:1024}]}],constraints:{seed:{type:'int',min:0,max:10000,step:1}}}});
+  });
+  await page.route('**/api/v1/lab/prompt-history',route=>route.fulfill({json:{enabled:false,prompts:[]}}));
+  await page.route('**/api/v1/engines/ollama/models',route=>route.fulfill({json:{catalog:{models:[{name:model,bytes:4096}]}}}));
+  const cast=[{id:'a',name:'Первая анкета',appearance:'Серые глаза'},{id:'b',name:'Вторая анкета',appearance:'Рыжие волосы'}];
+  await page.route('**/api/v1/lab/appearances',route=>route.fulfill({json:{items:cast}}));
+  const idea='Хочу пару на прогулке по Парижу';
+  const proposal='Пара на набережной Сены в сумерках.';
+  const requests: Record<string,unknown>[]=[];
+  const outputs=[
+    {proposal:{reply:'Сумерки или рассвет?',scene:idea}},
+    {draft:{positive:'couple walking in Paris'}},
+    {proposal:{reply:'Выбрали сумерки.',scene:proposal,changes:{lighting:'Последние лучи солнца'}}},
+    {draft:{positive:'couple walking in Paris at dusk'}},
+    {proposal:{reply:'Снимем сбоку.',scene:proposal+' Вид сбоку.',changes:{framing:'Сбоку'}}},
+  ];
+  await page.route('**/api/v1/lab/prompt',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'idea'+requests.length}});
+  });
+  await page.route('**/api/v1/lab/jobs/idea*',route=>route.fulfill({json:{}}));
+  await page.route('**/api/v1/lab/jobs/idea*/events',route=>route.fulfill({contentType:'text/event-stream',
+    body:'data: '+JSON.stringify({status:'completed',phase:'completed',...outputs[requests.length-1]})+'\n\n'}));
+  let projects:Record<string,unknown>[]=[];
+  await page.route(/\/api\/v1\/lab\/scene-projects(\/one)?$/,route=>{
+    if(route.request().method()==='POST') projects=[{...route.request().postDataJSON(),id:'one',updated:new Date().toISOString()}];
+    if(route.request().method()==='DELETE') projects=[];
+    return route.fulfill({json:{projects}});
+  });
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await expect(page.getByRole('heading',{name:'Алиса',exact:true})).toBeVisible();
+  await nav(page,'Тестирование ИИ');
+  const area=page.locator('.lab');
+  const btn=(name:string)=>area.getByRole('button',{name,exact:true});
+  await btn('Изображения').click();
+  await area.getByLabel('Помощник промтов').check();
+  await btn('Создать вместе').click();
+  const card=area.getByLabel('Использовать карточку сцены');
+  await expect(card).not.toBeChecked();
+  const description=area.getByLabel('Описание на русском языке');
+  const question=area.getByLabel('Вопрос или уточнение');
+  await btn('Обновить список').click();
+  await question.fill(idea);
+  await btn('Отправить').click();
+  await expect(description).toHaveValue(idea);
+  await expect(area.getByText('Сумерки или рассвет?')).toBeVisible();
+  await page.setViewportSize({width:1440,height:1800});
+  await area.locator('.lab-helper').screenshot({path:'../docs/screenshots/co-creation.png',animations:'disabled'});
+  await page.setViewportSize({width:1440,height:900});
+  expect(requests[0]).toMatchObject({scene:idea,plan:{card:false,details:{},initiative:'partner'}});
+  await btn('Подготовить промт').click();
+  await expect(area.getByText('couple walking in Paris',{exact:true})).toBeVisible();
+  await card.check();
+  const place=area.getByLabel('Место',{exact:true});
+  await place.fill('Париж');
+  await btn('Закрепить · Место').click();
+  await expect(place).toBeDisabled();
+  await area.getByLabel('Инициатива помощника').selectOption('free');
+  for (const person of cast) {
+    await btn('Добавить персонажа из библиотеки').click();
+    await area.getByLabel('Персонаж для сцены').selectOption(person.id);
+    await btn('Подставить внешность').click();
+  }
+  await area.getByLabel('Роль или положение в кадре').first().fill('Слева');
+  await area.getByLabel(/При обрыве по лимиту/).check();
+  await question.fill('Хочу сумерки');
+  await btn('Отправить').click();
+  await expect(area.getByLabel('Предложение помощника')).toHaveValue(proposal);
+  expect(requests[2]).toMatchObject({auto_continue:true,plan:{initiative:'free',locked:['place'],details:{place:'Париж'},
+    cast:[{role:'Слева',appearance:'Серые глаза'},{role:'',appearance:'Рыжие волосы'}]}});
+  expect(JSON.stringify(requests[2])).not.toContain('анкета');
+  await expect(btn('Подготовить заново')).toBeDisabled();
+  await btn('Принять описание').click();
+  const light=area.getByLabel('Свет',{exact:true});
+  await expect(light).toHaveValue('Последние лучи солнца');
+  await btn('Вернуться на шаг').click();
+  await expect(description).toHaveValue(idea);
+  await expect(light).toHaveValue('');
+  await btn('Принять описание').click();
+  await area.getByText('Проекты сцен',{exact:true}).click();
+  await area.getByLabel('Название проекта').fill('Набережная');
+  await btn('Сохранить проект').click();
+  await expect(btn('Открыть проект')).toBeVisible();
+  expect(projects[0]).toMatchObject({scene:proposal,original:idea,history:[],message:'',include_dialogue:false});
+  await area.getByLabel(/Сохранить переписку и черновик/).check();
+  page.once('dialog',d=>d.accept());
+  await btn('Обновить проект').click();
+  await expect.poll(()=>projects[0]?.history).toHaveLength(2);
+  page.once('dialog',d=>d.accept());
+  await btn('Новая сцена').click();
+  await expect(description).toHaveValue('');
+  await area.getByText('Проекты сцен',{exact:true}).click();
+  page.once('dialog',d=>d.accept());
+  await btn('Открыть проект').click();
+  await expect(description).toHaveValue(proposal);
+  await expect(place).toBeDisabled();
+  await expect(area.getByText('Выбрали сумерки.')).toBeVisible();
+  await btn('Подготовить промт').click();
+  await expect(btn('Перенести в поля промта')).toBeVisible();
+  expect(requests[3]).toMatchObject({scene:proposal,plan:{details:{place:'Париж',lighting:'Последние лучи солнца'}}});
+  expect(requests[3]).not.toHaveProperty('discussion');
+  await btn('Перенести в поля промта').click();
+  await expect(area.getByLabel('Промт · теги')).toHaveValue('couple walking in Paris at dusk');
+  await btn('Предложить ракурс').click();
+  await expect(area.getByText('Снимем сбоку.')).toBeVisible();
+  expect(requests[4]).toMatchObject({discussion:{message:'Предложить ракурс',previous:expect.any(Array)}});
+  await btn('Отклонить').click();
+  await expect(area.getByLabel('Ракурс и композиция',{exact:true})).toHaveValue('');
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(()=>area.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  page.once('dialog',d=>d.accept());
+  await btn('Удалить проект Набережная').click();
+  await expect(btn('Открыть проект')).toHaveCount(0);
   expect(generations).toBe(0);
 });

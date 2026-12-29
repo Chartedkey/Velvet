@@ -151,11 +151,11 @@ function LibraryDialog({close, apply}: Action) {
   </dialog>;
 }
 
-export function AppearanceLibrary({disabled, current, apply}: {disabled: boolean; current: string; apply: (text: string) => void}) {
+export function AppearanceLibrary({disabled, current, apply,label}: {label?:string; disabled: boolean; current: string; apply: (text: string) => void}) {
   const [open, setOpen] = useState(false);
   return <div>
     <button type="button" className="button subtle small" disabled={disabled} onClick={() => setOpen(true)}>
-      <BookUser size={16}/>Библиотека внешности</button>
+      <BookUser size={16}/>{label??'Библиотека внешности'}</button>
     {open && <LibraryDialog close={() => setOpen(false)} apply={text => {
       if (current.trim() && current !== text && !window.confirm('Заменить внешность в помощнике промтов?')) return;
       apply(text); setOpen(false);

@@ -33,6 +33,7 @@ class TextRequest(StrictModel):
     messages: list[Turn] = Field(min_length=1, max_length=101)
     options: Options = Field(default_factory=Options)
     think: StrictBool | None = None
+    auto_continue: StrictBool = False
 
     @model_validator(mode="after")
     def check(self):
@@ -148,4 +149,77 @@ def chunk(data, job, metrics, start, limit=None):
                    tokens_s=round(tokens * 1e9 / duration, 2) if duration and tokens is not None else None,
                    limited=data.get("done_reason") == "length" or (
                        not data.get("done_reason") and limit is not None and tokens is not None and tokens >= limit))
+    metrics["stop_reason"] = ("limit" if metrics["limited"] else
+                              "stop" if data.get("done_reason") == "stop" else "unknown")
     return True
+
+
+def join_answer(prefix, extra):
+    """Drop exact overlap without removing a short, coincidental word fragment."""
+    if not extra.strip() or extra.strip() == prefix.strip() or (len(extra.strip()) >= 12 and extra.strip() in prefix):
+        return prefix
+    for n in range(min(len(prefix), len(extra), 2048), 11, -1):
+        if prefix.endswith(extra[:n]):
+            return prefix + extra[n:]
+    if prefix.endswith((".", "!", "?", "…")) and not extra[0].isspace():
+        return prefix + "\n" + extra
+    if not prefix[-1].isspace() and extra[0].isalnum():
+        return prefix + " " + extra
+    return prefix + extra
+
+
+async def complete(api, request, keep, job, start, before_retry, cancel):
+    """All retries stay in the same queue slot and under the existing memory watchdog."""
+    metrics = job["metrics"]
+    payload = request.payload(keep or (120 if request.auto_continue else 0))
+    await chat(api, payload, job, start)
+    if not request.auto_continue:
+        return
+    structured = "format" in payload
+    for attempt in (1, 2):
+        capped = False
+        if structured and not metrics.get("limited"):
+            try:
+                obj = json.loads(job["text"])
+                capped = isinstance(obj, dict) and isinstance(obj.get("reply"), str) and len(obj["reply"]) >= 2400
+            except (ValueError, RecursionError):
+                return
+        if cancel.is_set() or not (metrics.get("limited") or capped):
+            return
+        if structured:
+            # Partial JSON cannot be concatenated with another schema-constrained response.
+            retry = ("Return a new COMPLETE, shorter JSON object. Preserve the requested facts. "
+                     "Use at most " + ("two brief sentences" if attempt == 1 else "one short sentence") +
+                     " in the reply if present. No explanations outside the JSON.")
+            messages = [dict(m) for m in payload["messages"]]
+            messages[0]["content"] += " " + retry
+        else:
+            messages = [*payload["messages"], {"role": "assistant", "content": job["text"]},
+                        {"role": "user", "content": "Продолжи с места остановки. Не повторяй написанное."}]
+            if (len(job["text"]) >= 32768 or len(messages) > 102
+                    or sum(len(m["content"]) for m in messages if m["role"] != "system") > 65536):
+                metrics["stop_reason"] = "capacity"
+                return
+        await before_retry()
+        if cancel.is_set():
+            return
+        metrics["continuations"] = attempt
+        part = {"text": "", "metrics": {}}
+        await chat(api, {**payload, "messages": messages}, part, start)
+        if cancel.is_set():
+            return
+        extra = part["metrics"]
+        old_tokens, new_tokens = metrics.get("tokens"), extra.get("tokens")
+        if old_tokens is not None and new_tokens is not None:
+            extra["tokens"] = old_tokens + new_tokens
+            a, b = metrics.get("tokens_s"), extra.get("tokens_s")
+            if a and b:
+                extra["tokens_s"] = round(extra["tokens"] / (old_tokens / a + new_tokens / b), 2)
+        extra.pop("ttft_ms", None)
+        merged = part["text"] if structured else join_answer(job["text"], part["text"])
+        if not structured and (len(merged) > 32768 or merged == job["text"]):
+            extra.update(limited=True, stop_reason="repeat" if merged == job["text"] else "capacity")
+            metrics.update(extra)
+            return
+        metrics.update(extra)
+        job["text"] = merged

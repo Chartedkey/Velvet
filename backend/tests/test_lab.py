@@ -63,6 +63,10 @@ def lab(tmp_path, monkeypatch):
                 s.loaded = bool(body["keep_alive"]) or s.stuck
                 return self.send({"done": True})
             assert self.path == "/api/chat"
+            if hasattr(s, "replies"):
+                content, reason = s.replies.pop(0)
+                return self.send({"message": {"content": content}, "done": True, "done_reason": reason,
+                                  "eval_count": 5, "eval_duration": 500000000})
             if hasattr(s, "reply"):
                 return self.send({"message": {"content": s.reply}, "done": True})
             s.streams += 1

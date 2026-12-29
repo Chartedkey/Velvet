@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { AppearanceLibrary } from './appearance';
-import { type Ask, SceneDiscussion, useDiscussion } from './sceneDiscussion';
-import { MessageCircle, Sparkles } from 'lucide-react';
+import { clean, initialPlan, ScenePlan, SceneProjects, type Details, type Plan, type Project } from './scenePlan';
+import { type Ask, type Proposal, SceneDiscussion, useDiscussion } from './sceneDiscussion';
+import { MessageCircle, Sparkles, WandSparkles } from 'lucide-react';
 import { ModelSelect, useRun } from './labTools';
 import type { PromptText, useArchive } from './promptLibrary';
 import type { Run } from './labTools';
@@ -15,9 +16,9 @@ type Draft = { positive: string; negative?: string };
 
 type Version = {
   scene: string; original?: string; draft: Draft; settings: string; number: number;
-  options: {mode: string; art: string; customArt: string; appearance: string; negative: boolean; weights: boolean};
+  options: {plan?:Plan; mode: string; art: string; customArt: string; appearance: string; negative: boolean; weights: boolean};
 };
-type Response = Run & { draft?: Draft; proposal?: { reply: string; scene: string } };
+type Response = Run & { draft?: Draft; proposal?: Proposal; metrics?: {continuations?: number} };
 
 export function usePrompt(refresh: () => void, profile: string, style: string, signature: string, archive:ReturnType<typeof useArchive>) {
   const [mode, setMode] = useState('original');
@@ -32,7 +33,17 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     setOriginal(undefined);
     changeScene(value);
   }
-  function accept(value:string) {
+  const [together,setTogether] = useState(false);
+  const [plan,setPlan] = useState<Plan>(initialPlan);
+  const [undo,setUndo] = useState<Project[]>([]);
+  const [auto,setAuto] = useState(false);
+  function accept(value:string, changes:Details) {
+    if (together) {
+      // Only a confirmed proposal can update the card, and never its locked fields.
+      const edits = Object.fromEntries(Object.entries(changes).filter(([k])=>!plan.locked.some(key=>key===k)));
+      if (plan.card) setPlan({...plan,details:{...plan.details,...edits}});
+      setUndo([...undo,snapshot].slice(-10));
+    }
     const first = original ?? scene;
     const source = first===value ? undefined : first;
     setOriginal(source);
@@ -49,16 +60,46 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   const [index, setIndex] = useState(0);
   const [asking, setAsking] = useState(false);
   const run = useRun<Response>(refresh);
-  const source = JSON.stringify([mode, model, profile, style, signature, art, customArt, appearance]);
-  const settings = JSON.stringify([source, negative, weights]);
-  const dialog = useDiscussion(scene, accept, source);
+  function projectSource(m:string,a:string,c:string) {
+    return JSON.stringify(['together',m,a,c]);
+  }
+  const source = together ? projectSource(mode,art,customArt) :
+    JSON.stringify([mode, model, profile, style, signature, art, customArt, appearance]);
+  const activePlan=together?clean(plan):undefined;
+  const settings = JSON.stringify([source, negative, weights, model, profile, style, signature, activePlan]);
+  const dialog = useDiscussion(scene, accept, source, together);
   const current = versions[index];
   const stale = !!current && (current.settings !== settings || current.scene !== scene);
-  const base = {profile, model, mode, style, art, custom_art: customArt, appearance};
+  const base = {profile, model, mode, style, art, custom_art: customArt, appearance:together?'':appearance,
+    plan:activePlan,auto_continue:auto};
+  const snapshot:Project={...dialog.snapshot,...description,plan:clean(plan),mode,art,custom_art:customArt};
+  function loadProject(value:Project, back=false) {
+    setMode(value.mode); setArt(value.art); setCustom(value.custom_art);
+    setTogether(true); setPlan(value.plan); setOriginal(value.original); changeScene(value.scene);
+    dialog.setOpen(true);
+    dialog.load(value,value.scene,projectSource(value.mode,value.art,value.custom_art));
+    setApplied(false); run.clear();
+    if (!back) {setVersions([]); setIndex(0);}
+    setUndo(back?undo.slice(0,-1):[]);
+  }
+  function changeMethod(open:boolean,co=false) {
+    if (together!==co) {
+      if ((dialog.history.length||dialog.candidate||dialog.message) &&
+          !window.confirm('Сменить режим и очистить текущий диалог? Основной текст останется. Карточка и участники действуют только в «Создать вместе».')) return;
+      dialog.reset(); setUndo([]); setTogether(co); run.clear();
+    }
+    dialog.setOpen(open);
+  }
+  const [projectEpoch,setProjectEpoch] = useState(0);
+  function newProject() {
+    if (!window.confirm('Начать новую сцену? Несохранённые изменения, участники и варианты помощника будут сброшены.')) return;
+    setProjectEpoch(projectEpoch+1);
+    loadProject({scene:'',plan:initialPlan,mode:'adapt',art:'auto',custom_art:'',history:[],context_count:0,message:''});
+  }
   function remember(draft: Draft) {
     archive.record({...description, positive:draft.positive, negative:draft.negative??''});
     const version = {...description, draft, settings,
-      options: {mode, art, customArt, appearance, negative, weights}, number: (versions[0]?.number ?? 0) + 1};
+      options: {mode, art, customArt, appearance, negative, weights,plan:activePlan}, number: (versions[0]?.number ?? 0) + 1};
     setVersions([version, ...versions].slice(0, 10));
     setIndex(0);
     setApplied(false);
@@ -72,17 +113,24 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   }
   const canRestore = !!current && (scene !== current.scene || mode !== current.options.mode ||
     art !== current.options.art || customArt !== current.options.customArt || appearance !== current.options.appearance ||
-    negative !== current.options.negative || (canWeight && weights !== current.options.weights));
+    JSON.stringify(activePlan)!==JSON.stringify(current.options.plan) || negative !== current.options.negative || (canWeight && weights !== current.options.weights));
   const ask: Ask = (working, discussion, receive) => {
     archive.record({...description, positive:'', negative:''});
     setAsking(true);
-    void run.start('/lab/prompt', {...base, scene: working, discussion}, result => {
-      if (result.proposal) receive(result.proposal);
+    const workingPlan=activePlan?.card ? {...activePlan,details:{...activePlan.details,...dialog.candidate?.changes}} : activePlan;
+    void run.start('/lab/prompt', {...base, plan:workingPlan, scene: working, discussion}, result => {
+      if (result.proposal) {
+        if (together) {
+          setUndo([...undo,snapshot].slice(-10));
+          if (!scene.trim()) setScene(working);
+        }
+        receive(result.proposal);
+      }
     });
   };
   function reset() {
     if (!window.confirm('Очистить обсуждение и варианты этой сессии? Описание, поля генерации и история на диске сохранятся.')) return;
-    dialog.reset();
+    dialog.reset(); setUndo([]);
     setVersions([]);
     setIndex(0);
     setApplied(false);
@@ -95,6 +143,9 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   function restore() {
     if (!current || !window.confirm('Вернуть описание, внешность и настройки помощника для этого варианта? Модели и формат промта сохранятся. Текущее обсуждение будет очищено.')) return;
     const saved = current.options;
+    setTogether(!!saved.plan);
+    if (saved.plan) {setPlan(saved.plan);dialog.setOpen(true);}
+    setUndo([]);
     setMode(saved.mode);
     setArt(saved.art);
     if (saved.art === 'custom') setCustom(saved.customArt);
@@ -107,12 +158,14 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     setApplied(false);
   }
   function resume(value:string, first?:string) {
-    dialog.reset(); dialog.setOpen(true);
+    dialog.reset(); dialog.setOpen(true);setTogether(false);setUndo([]);setPlan(initialPlan);
     if (mode==='original') setMode('adapt');
     run.clear(); changeScene(value); setOriginal(first); setApplied(false);
     setVersions([]); setIndex(0);
   }
-  return { resume, description, archive, art, setArt, custom, setCustom, appearance, setAppearance, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
+  return { projectEpoch, together, changeMethod, plan, setPlan, snapshot, loadProject, auto,setAuto, newProject,
+    canUndo:!!undo.length, undo:()=>loadProject(undo[undo.length-1],true),clearUndo:()=>setUndo([]),
+    resume, description, archive, art, setArt, custom, setCustom, appearance, setAppearance, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
     canWeight, weights, setEmphasis, dialog, ask, asking, versions, index, current, reset, choose, restore, canRestore, remember,
     stale, applied, setApplied, ready: mode === 'original' || (applied && !stale && !(dialog.open && (dialog.candidate || dialog.message.trim()))) };
 }
@@ -152,18 +205,11 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
 }) {
   const { run } = h;
   const draft = h.current?.draft;
-  const available = !!h.scene.trim() && !!h.model && (h.art !== 'custom' || !!h.custom.trim());
+  const validPlan=!h.together || h.plan.cast.every(c=>c.appearance.trim());
+  const configured = validPlan && !!h.model && (h.art !== 'custom' || !!h.custom.trim());
+  const available = configured && !!h.scene.trim();
   const pending = h.dialog.open && (!!h.dialog.candidate || !!h.dialog.message.trim());
-  return <>
-    <label className="check"><input type="checkbox" checked={h.mode !== 'original'} disabled={disabled}
-      onChange={e => h.setMode(e.target.checked ? 'adapt' : 'original')}/>Помощник промтов</label>
-    {h.mode !== 'original' && <div className="lab-helper">
-      <div className="segmented prompt-method" role="group" aria-label="Способ подготовки промта">
-        <button type="button" disabled={disabled} aria-pressed={!h.dialog.open} onClick={() => h.dialog.setOpen(false)}>
-          <Sparkles size={15}/>Быстро</button>
-        <button type="button" disabled={disabled} aria-pressed={h.dialog.open} onClick={() => h.dialog.setOpen(true)}>
-          <MessageCircle size={15}/>Обсудить сцену</button>
-      </div>
+  const format=<>
       <label>Режим обработки<select value={h.mode} disabled={disabled} onChange={e => h.setMode(e.target.value)}>
       <option value="adapt">Адаптация под модель</option>
       <option value="translate">Строгий перевод</option>
@@ -176,12 +222,38 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       {h.art === 'custom' && <label>Свой стиль<input maxLength={180} value={h.custom} disabled={disabled}
         placeholder="Например, акварель на фактурной бумаге" onChange={e => h.setCustom(e.target.value)}/></label>}
       <small className="muted">Степень творческой свободы задаёт режим обработки. Выбранный стиль имеет приоритет над стилем в тексте.</small>
-      <AppearanceLibrary disabled={disabled} current={h.appearance} apply={h.setAppearance}/>
+  </>;
+  return <>
+    <label className="check"><input type="checkbox" checked={h.mode !== 'original'} disabled={disabled}
+      onChange={e => h.setMode(e.target.checked ? 'adapt' : 'original')}/>Помощник промтов</label>
+    {h.mode !== 'original' && <div className="lab-helper">
+      <div className="segmented prompt-method" role="group" aria-label="Способ подготовки промта">
+        <button type="button" disabled={disabled} aria-pressed={!h.dialog.open} onClick={() => h.changeMethod(false)}>
+          <Sparkles size={15}/>Быстро</button>
+        <button type="button" disabled={disabled} aria-pressed={h.dialog.open&&!h.together} onClick={() => h.changeMethod(true)}>
+          <MessageCircle size={15}/>Обсудить сцену</button>
+        <button type="button" disabled={disabled} aria-pressed={h.together} onClick={()=>h.changeMethod(true,true)}>
+          <WandSparkles size={15}/>Создать вместе</button>
+      </div>
+      {h.together && <>
+        <small className="muted">Начните с одной фразы. Обсудите варианты и примите понравившееся описание. Можно сразу подготовить промт без карточки.</small>
+        <SceneProjects key={h.projectEpoch} snapshot={h.snapshot} disabled={disabled} load={h.loadProject}
+          canSave={!!h.scene.trim()&&validPlan&&!h.dialog.stale&&(!h.dialog.candidate||!!h.dialog.candidate.scene.trim())}/>
+        <div className="reference-actions">
+          <button type="button" className="text-button" disabled={disabled} onClick={h.newProject}>Новая сцена</button>
+          <button type="button" className="text-button" disabled={disabled||!h.canUndo} onClick={h.undo}>Вернуться на шаг</button>
+        </div>
+      </>}
+      {h.together ? <details className="scene-projects" open={h.art==='custom'&&!h.custom.trim()?true:undefined}>
+        <summary>Подготовка промта · {styles[h.art]}</summary>
+        <div className="scene-plan">{format}</div>
+      </details> : format}
+      {!h.together && <><AppearanceLibrary disabled={disabled} current={h.appearance} apply={h.setAppearance}/>
       <label>Внешность персонажа · необязательно<textarea rows={2} maxLength={800}
         value={h.appearance} disabled={disabled} placeholder="Постоянные черты для следующих сцен в этой сессии"
-        onChange={e => h.setAppearance(e.target.value)}/></label>
+        onChange={e => h.setAppearance(e.target.value)}/></label></>}
       <label>Описание на русском языке<textarea rows={3} maxLength={4096} value={h.scene} disabled={disabled}
-        placeholder="Например, домик среди заснеженных сосен на рассвете" onChange={e => h.setScene(e.target.value)}/></label>
+        placeholder={h.together?'Например, хочу картину про пару на прогулке в Париже':'Например, домик среди заснеженных сосен на рассвете'} onChange={e => h.setScene(e.target.value)}/></label>
       <div className="reference-actions">
         <button type="button" className="text-button" disabled={disabled || !h.scene.trim()}
           onClick={()=>save({...h.description,positive:'',negative:''})}>Сохранить описание</button>
@@ -190,7 +262,12 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       </div>
       {h.archive.error && <small role="alert">История недоступна. {h.archive.error}</small>}
       <ModelSelect value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
-      {h.dialog.open && <SceneDiscussion dialog={h.dialog} disabled={disabled} available={available} ask={h.ask}/>}
+      {h.together && <ScenePlan plan={h.plan} set={h.setPlan} disabled={disabled||!!h.dialog.candidate}/>}
+      {h.together && h.dialog.candidate && <small className="muted">Примите или отклоните предложение, чтобы изменить персонажей и карточку.</small>}
+      <label className="check"><input type="checkbox" checked={h.auto} disabled={disabled}
+        onChange={e=>h.setAuto(e.target.checked)}/>При обрыве по лимиту запросить более короткий вариант · до двух повторов</label>
+      {!!run.result?.metrics?.continuations && <small role="status">Повторов из-за лимита · {run.result.metrics.continuations}</small>}
+      {h.dialog.open && <SceneDiscussion clearUndo={h.clearUndo} dialog={h.dialog} disabled={disabled} available={available || (configured && h.together && !!h.dialog.message.trim())} ask={h.ask}/>}
       {h.canWeight && <div>
         <label className="check"><input type="checkbox" checked={h.weights} disabled={disabled}
           onChange={e => h.setEmphasis(e.target.checked)}/>Усилить важные детали</label>

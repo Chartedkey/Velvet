@@ -19,7 +19,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from . import ollama_import
-from .ai_lab import image_graphs, model_inspector, model_notes, prompts
+from .ai_lab import image_graphs, model_inspector, model_notes, projects, prompts
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.comparison import Comparison
@@ -669,6 +669,24 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         if manager is None:
             fail("desktop_required", "Установите Velvet для Windows.", 409)
         return manager
+
+    def scene_projects(**changes):
+        try:
+            return projects.projects(image_manager().storage, **changes)
+        except projects.ProjectError as error:
+            fail("scene_projects", str(error), 409)
+
+    @app.get(prefix + "/lab/scene-projects")
+    def list_projects():
+        return scene_projects()
+
+    @app.post(prefix + "/lab/scene-projects")
+    def save_project(body: projects.Project):
+        return scene_projects(save=body)
+
+    @app.delete(prefix + "/lab/scene-projects/{key}")
+    def delete_project(key: str):
+        return scene_projects(delete=key)
 
     def prompt_library(**changes):
         try:

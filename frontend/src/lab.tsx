@@ -18,7 +18,7 @@ type Snapshot = {
 };
 type Status = Snapshot | { enabled: false };
 type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'prompt_tokens' | 'tokens_s' |
-  'peak_vram' | 'peak_ram' | 'gpu_mib' | 'model_mib' | 'queue_ms' | 'estimated_mib', number>> & { limited?: boolean };
+  'peak_vram' | 'peak_ram' | 'gpu_mib' | 'model_mib' | 'queue_ms' | 'estimated_mib', number>> & { limited?: boolean; continuations?:number; stop_reason?:'stop'|'repeat'|'capacity'|'limit'|'unknown' };
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
@@ -186,6 +186,7 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
   const [feedback, setFeedback] = useState('');
   const [options, setOptions] = useState(defaults);
   const [seed, setSeed] = useState('');
+  const [autoContinue,setAutoContinue]=useState(false);
   const [think, setThink] = useState('auto');
   const [system, setSystem] = useState('');
   const [draft, setDraft] = useState('');
@@ -276,7 +277,7 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
     }
     void perform(async () => {
       const job = await request<{ id: string }>('/lab/text', 'POST', {
-        model, system, messages: [...turns, { role: 'user', content: text }],
+        model, system, auto_continue:autoContinue, messages: [...turns, { role: 'user', content: text }],
         options: { ...options, seed: seed === '' ? null : Number(seed) }, think: think === 'auto' ? null : think === 'on',
       });
       setHistoryModel(model); setHistory(turns); setQuestion(text); setDraft(text); setKey(job.id); setCopied(false);
@@ -356,8 +357,15 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
               {result?.status === 'failed' && result.text && <details className="lab-turn">
                 <summary>Незавершённый ответ · в диалог не добавлен</summary><p>{result.text}</p>
               </details>}
+              {!!result?.metrics.continuations && <small className="muted" role="status">
+                Запросов продолжения · {result.metrics.continuations} из 2</small>}
               {result?.status === 'completed' && result.metrics.limited &&
-                <small className="lab-alert" role="status">Достигнут лимит токенов. Продолжите ответ или увеличьте «Лимит ответа» и повторите вопрос.</small>}
+                <small className="lab-alert" role="status">{result.metrics.stop_reason==='repeat'
+                  ? 'Модель повторила прежний текст. Автопродолжение остановлено.'
+                  : result.metrics.stop_reason==='capacity' ? 'Достигнут предел размера диалога. Сохраните нужный текст и начните заново.'
+                  : 'Достигнут лимит токенов. Продолжите ответ или увеличьте «Лимит ответа» и повторите вопрос.'}</small>}
+              {result?.status==='completed' && !result.metrics.limited && result.metrics.stop_reason &&
+                <small className="muted">{result.metrics.stop_reason==='stop'?'Ollama завершила ответ.':'Ollama не указала причину остановки.'}</small>}
               {!!history.length && <div className="actions lab-tools">
                 <button type="button" className="text-button" disabled={disabled || unavailable || !!draft}
                   onClick={() => send(false, 'Продолжи прерванный ответ с места остановки без повторения предыдущего текста.')}>Продолжить ответ</button>
@@ -396,8 +404,10 @@ export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => 
                   <option value="auto">Авто</option><option value="on">Вкл.</option><option value="off">Выкл.</option>
                 </select></label>
               </div>
+              <label className="check"><input type="checkbox" checked={autoContinue} disabled={disabled}
+                onChange={e=>setAutoContinue(e.target.checked)}/>Продолжать ответ при достижении лимита · до двух запросов</label>
               <button type="button" className="text-button" disabled={disabled} onClick={() => {
-                setOptions(defaults); setSeed(''); setThink('auto'); setSystem('');
+                setAutoContinue(false); setOptions(defaults); setSeed(''); setThink('auto'); setSystem('');
               }}>Сбросить параметры</button>
             </section>
           </form>

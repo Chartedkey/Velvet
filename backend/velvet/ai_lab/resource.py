@@ -251,16 +251,21 @@ class ResourceManager:
             return
         job["phase"] = "generating"
         keep = 0 if job.get("comparison") else self.engines.preferences.keep_alive
+
+        async def before_retry():
+            await self.require_owner()
+            check_capacity(await self.sample(metrics))
+
         # Keep unvalidated model output out of the public job and event stream.
-        if isinstance(body, (PhotoDraft, Draft)):
-            private = {"text": "", "metrics": metrics}
-            await ollama.chat(api, body.payload(keep), private, job["started"])
-            if isinstance(body, PhotoDraft):
-                private["appearance"] = body.preview(private)
-            else:
-                body.preview(private)
-        else:
-            await ollama.chat(api, body.payload(keep), job, job["started"])
+        structured = isinstance(body, (PhotoDraft, Draft))
+        private = {"text": "", "metrics": metrics} if structured else job
+        await ollama.complete(api, body, keep, private, job["started"], before_retry, cancel)
+        if cancel.is_set():
+            return
+        if isinstance(body, PhotoDraft):
+            private["appearance"] = body.preview(private)
+        elif isinstance(body, Draft):
+            body.preview(private)
         await self.sample(metrics)
         if not keep:
             job["phase"] = "releasing"

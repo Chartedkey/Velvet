@@ -1,0 +1,96 @@
+import { useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import { capability, type Capabilities, VisionCheck } from './photoModels';
+import { request } from './api';
+
+export type Route = {vision:string;interpret?:string;reply?:string};
+export type Context = Partial<Record<keyof typeof fields,string>>;
+export const fields = {
+  role:['Роль собеседника','Мой тренер'],user:['Кто я','Твой подопечный'],
+  background:['Предыстория','Обещал сегодня сходить на тренировку'],
+  situation:['Что происходит на фото','Вместо тренировки я ем пиццу'],
+  style:['Манера общения','Дружелюбно, с юмором'],
+};
+export type Preset = {title:string;routes:Route[];context?:Context;blind:boolean;shared:boolean};
+export const presetUrl='/lab/photo-presets';
+export const chain=(r:Route)=>[r.vision,r.interpret,r.reply].filter(Boolean).join(' → ');
+export const canShare=(routes:Route[])=>routes.length>1&&routes.every(r=>!!r.reply&&r.vision===routes[0].vision);
+
+export function RouteFields({routes,set,models,caps,compare,disabled}:{
+  routes:Route[];set:(v:Route[])=>void;models:string[];caps:Capabilities;compare:boolean;disabled:boolean;
+}) {
+  function edit(i:number,route:Route) {set(routes.map((item,k)=>k===i?route:item));}
+  return <>
+    {routes.map((r,i)=>{
+      const mode=r.interpret!==undefined?'3':r.reply!==undefined?'2':'1';
+      function picker(field:keyof Route,title:string) {
+        const value=r[field]||'';
+        return <label>{title}<select value={value} onChange={e=>edit(i,{...r,[field]:e.target.value})}>
+          <option value="">Выберите модель</option>
+          {value&&!models.includes(value)&&<option disabled value={value}>Недоступна · {value}</option>}
+          {models.map(m=><option key={m} value={m} disabled={!caps[m]?.text||(field==='vision'&&!caps[m]?.vision)}>
+            {m} · {capability(caps[m])}</option>)}
+        </select></label>;
+      }
+      return <div className="route-row" key={i}>
+        <div className="section-title"><strong>{compare?'Вариант '+(i+1):'Как обработать снимок'}</strong>
+          {routes.length>2 && <button type="button" className="icon-btn" aria-label={'Убрать вариант '+(i+1)}
+            onClick={()=>set(routes.filter((_,k)=>i!==k))}><Trash2 size={16}/></button>}</div>
+        <label>Режим обработки фото<select value={mode} onChange={e=>{
+          const next=e.target.value;
+          edit(i,{vision:r.vision,...(next!=='1'?{reply:r.reply||r.vision}:{}),
+            ...(next==='3'?{interpret:r.interpret||r.vision}:{})});
+        }}>
+          <option value="1">Одна модель · прямой ответ</option>
+          <option value="2">Два этапа · зрение и ответ</option>
+          <option value="3">Три этапа · зрение, осмысление и ответ</option>
+        </select></label>
+        {picker('vision',mode==='1'?'Модель со зрением':'Визуальный анализ')}
+        {mode==='3'&&picker('interpret','Осмысление ситуации')}
+        {mode!=='1'&&picker('reply','Формирование ответа')}
+        <small>{mode==='1'?'Модель видит снимок и отвечает напрямую.':
+          'Изображение видит первая модель. Остальные получают описание и контекст.'}</small>
+      </div>;
+    })}
+    {compare && routes.length<8 && <button type="button" className="button subtle small"
+      onClick={()=>set([...routes,{...routes[routes.length-1]}])}><Plus size={16}/>Добавить вариант</button>}
+    {!compare && caps[routes[0].vision]?.vision &&
+      <details><summary>Тест модели зрения</summary><VisionCheck key={routes[0].vision} model={routes[0].vision} disabled={disabled}/></details>}
+  </>;
+}
+
+export function SavedRoutes({items,set,save,load,valid}:{items:Preset[];set:(v:Preset[])=>void;save:Preset;load:(p:Preset)=>void;valid:boolean}) {
+  const [title,setTitle]=useState('');
+  const [include,setInclude]=useState(false);
+  const [note,setNote]=useState('');
+  const [pending,setPending]=useState(false);
+  async function change(remove?:string) {
+    const name=title.trim();
+    if(remove?!window.confirm('Удалить конфигурацию «'+remove+'»?'):
+      items.some(p=>p.title.toLowerCase()===name.toLowerCase())&&!window.confirm('Заменить конфигурацию «'+name+'»?'))return;
+    setPending(true);setNote('');
+    try {
+      const result=remove?await request<{items:Preset[]}>(presetUrl+'?title='+encodeURIComponent(remove),'DELETE'):
+        await request<{items:Preset[]}>(presetUrl,'PUT',{...save,title:name,context:include?save.context:undefined});
+      set(result.items);setNote(remove?'Конфигурация удалена.':'Конфигурация сохранена.');
+    } catch(e) {setNote((e as Error).message);}
+    finally {setPending(false);}
+  }
+  return <details className="route-row">
+    <summary>Конфигурации и сценарии · {items.length}</summary>
+    {items.map(item=><div key={item.title} className="section-title">
+      <button type="button" className="text-button" disabled={pending} onClick={()=>{
+        load(item);setTitle(item.title);setInclude(!!item.context);setNote('Проверьте выбранные модели.');
+      }}>{item.title} · {item.routes.length} вар.{item.context?' · с контекстом':''}</button>
+      <button type="button" className="icon-btn" aria-label={'Удалить конфигурацию '+item.title}
+        disabled={pending} onClick={()=>void change(item.title)}><Trash2 size={16}/></button>
+    </div>)}
+    <label>Название конфигурации<input maxLength={70} value={title} onChange={e=>setTitle(e.target.value)}/></label>
+    {save.context && <label className="check"><input type="checkbox" checked={include}
+      onChange={e=>setInclude(e.target.checked)}/>Сохранить дополнительный контекст</label>}
+    <small>В Data\photo-presets.json сохраняются настройки без фотографии и переписки.</small>
+    <button className="button subtle small" type="button" disabled={pending||!valid||!title.trim()}
+      onClick={()=>void change()}>Сохранить конфигурацию</button>
+    {note&&<small role="status">{note}</small>}
+  </details>;
+}

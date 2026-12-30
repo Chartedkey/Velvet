@@ -1,0 +1,31 @@
+.photo-dialog { width:min(940px,96vw); max-height:92dvh; padding:0 22px 22px; color:inherit; font-size:.91rem; line-height:1.55; overflow-wrap:anywhere; }
+.photo-dialog::backdrop {background:#080610cc;}
+.photo-dialog header {position:sticky; top:0; z-index:2; padding:16px 0 10px; background:var(--surface);}
+.photo-dialog h2 {display:flex; align-items:center; gap:9px; font-size:1.14rem;}
+.photo-dialog .section-title {gap:8px; flex-wrap:wrap;}
+.photo-layout {display:grid; grid-template-columns:minmax(0, 4fr) minmax(0, 5fr); gap:22px;}
+.photo-controls,.photo-layout aside,.photo-results,.photo-dialog fieldset,.vision-check {display:grid; grid-template-columns:minmax(0,1fr); align-content:start; min-width:0; gap:12px;}
+.photo-controls fieldset {margin:0; padding:0; border:none;}
+.photo-dialog aside img,.photo-empty {width:100%; height:min(34dvh,340px); background:#15111a; border-radius:14px; object-fit:contain;}
+.photo-empty {display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; border:1px dashed #634778; color:var(--muted);}
+.photo-dialog small,.vision-check small {color:var(--muted); display:block; line-height:1.55;}
+.photo-dialog label {font-size:.84rem; min-width:0;}
+.photo-dialog select,.photo-dialog input:not([type=checkbox]) {max-width:100%; text-overflow:ellipsis;}
+.photo-dialog summary {color:var(--accent); cursor:pointer;}
+.photo-dialog p {white-space:pre-wrap; margin:6px 0;}
+.photo-dialog .route-row {min-width:0; overflow-wrap:anywhere; padding:12px 14px; background:#271d30; border:1px solid #44334e; border-radius:12px;}
+.route-row>*+*,.photo-stats,.vision-check {margin-top:10px;}
+.photo-stats {font-size:.83rem;}
+.photo-dialog .photo-score {display:flex; justify-content:space-between; align-items:center;}
+.photo-dialog .photo-score select {width:78px;}
+.photo-results {margin-top:18px; scroll-margin-top:145px;}
+.photo-results .scene-log {max-height:40dvh;}
+.photo-dialog .lab-alert {color:#ffd4d9;}
+.photo-dialog .lab-tabs {margin-bottom:0;}
+.photo-dialog .lab-tabs button {white-space:normal;}
+@media(max-width:720px) {
+  .photo-layout {grid-template-columns:minmax(0,1fr);gap:14px;}
+  .photo-dialog {padding:0 14px 14px;}
+  .photo-dialog h2 {font-size:1rem;}
+  .photo-dialog aside img,.photo-empty {height:24dvh;}
+}

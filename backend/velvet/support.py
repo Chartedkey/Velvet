@@ -28,7 +28,7 @@ EVENTS = {
     "updater": {"checking", "available", "current", "download", "install", "check", "prepare"},
     "resources": {"mock_oom", "mock_job", "text", "image", "load", "release", "blocked", "recover", "oom",
                   "engine_oom", "critical_vram", "vram_duration", "vram_strict", "preflight",
-                  "ram_limit", "telemetry", "placement", "prompt", "appearance", "benchmark", "comparison"},
+                  "ram_limit", "telemetry", "placement", "prompt", "appearance", "benchmark", "comparison", "reaction"},
     "ollama": ENGINE_EVENTS, "comfyui": ENGINE_EVENTS,
 }
 RESULTS = {"ok", "error", "cancelled", "busy", "timeout"}

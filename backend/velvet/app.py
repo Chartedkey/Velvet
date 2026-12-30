@@ -19,7 +19,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from . import ollama_import
-from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts
+from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.comparison import Comparison
@@ -127,7 +127,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             cookie = request.cookies.get("velvet_session", "")
             if not secrets.compare_digest(cookie, token):
                 return JSONResponse({"code": "session", "message": "Обновите локальную сессию."}, 401)
-        if request.method == "POST" and request.url.path == prefix + "/lab/appearance":
+        if request.method == "POST" and request.url.path in (prefix + "/lab/appearance", prefix + "/lab/reactions"):
             length = request.headers.get("content-length", "")
             if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 11 * 1024**2:
                 return JSONResponse({"code": "size", "message": "Выберите одно фото до 8 МиБ."}, 413)
@@ -642,6 +642,40 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             return {"id": app.state.jobs.submit_test(body)}
         except EngineError as error:
             fail("comparison", str(error), 409)
+
+    @app.post(prefix + "/lab/photo-models")
+    async def photo_models(body: reactions.Models):
+        image_manager()
+        try:
+            return await reactions.capabilities(body)
+        except EngineError as error:
+            fail("photo_models", str(error), 409)
+
+    @app.post(prefix + "/lab/reactions")
+    async def photo_reaction(body: reactions.Session):
+        try:
+            prepared = await asyncio.to_thread(body.prepare, image_manager().storage)
+            return {"id": app.state.jobs.submit_test(prepared)}
+        except EngineError as error:
+            fail("reaction", str(error), 409)
+
+    def photo_presets(**changes):
+        try:
+            return reactions.presets(image_manager().storage, **changes)
+        except EngineError as error:
+            fail("photo_presets", str(error), 409)
+
+    @app.get(prefix + "/lab/photo-presets")
+    def list_photo_presets():
+        return photo_presets()
+
+    @app.put(prefix + "/lab/photo-presets")
+    def save_photo_preset(body: reactions.Preset):
+        return photo_presets(save=body)
+
+    @app.delete(prefix + "/lab/photo-presets")
+    def delete_photo_preset(title: reactions.Name):
+        return photo_presets(delete=title)
 
     @app.get(prefix + "/lab/appearances")
     def list_appearances():

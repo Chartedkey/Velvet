@@ -1,3 +1,4 @@
+import { DiscussPhoto } from './reactions';
 import type { Restore } from './gallery';
 import { useEffect, useRef, useState } from 'react';
 import { Activity, ArrowUp, Check, Copy, Cpu, Database, FlaskConical, Gauge, HardDrive, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
@@ -23,7 +24,7 @@ type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'p
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
-const phases: Record<string, string> = { comparison: 'Сравнение моделей', benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', comfy_stop: 'Остановка ComfyUI', waiting_vram: 'Проверка видеопамяти', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
+const phases: Record<string, string> = { reaction: 'Обсуждение фото', comparison: 'Сравнение моделей', benchmark: 'Серия тестов', idle: 'Готово', starting: 'Запуск', comfy_start: 'Запуск ComfyUI', comfy_stop: 'Остановка ComfyUI', waiting_vram: 'Проверка видеопамяти', rendering: 'Генерация изображения', saving: 'Сохранение', running: 'Тест выполняется',
   checking: 'Проверка модели и памяти', queued: 'В очереди', loading: 'Загрузка модели', generating: 'Генерация',
   releasing: 'Освобождение памяти', blocked: 'Нужна проверка', cancelled: 'Остановлено', failed: 'Ошибка', completed: 'Готово' };
 const defaults = { temperature: 0.7, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, num_ctx: 4096, num_predict: 1024 };
@@ -191,7 +192,7 @@ export function StudioView({ lab, visible, configure, restore, dismiss }: { rest
 }
 
 export function LabView({ lab, settings, visible, imageSettings }: { imageSettings: number; lab: Lab; settings: () => void; visible: boolean }) {
-  const [tab, setTab] = useState<'overview' | 'text' | 'images' | 'compare' | 'performance'>('overview');
+  const [tab, setTab] = useState<'overview' | 'text' | 'images' | 'compare' | 'photos' | 'performance'>('overview');
   useEffect(() => { if (imageSettings) setTab('images'); }, [imageSettings]);
   const [latest, setLatest] = useState<Reading>();
   const [notes,setNotes] = useState<Record<string,string>>({});
@@ -328,11 +329,18 @@ export function LabView({ lab, settings, visible, imageSettings }: { imageSettin
           <button aria-pressed={tab === 'text'} onClick={() => setTab('text')}>Текст</button>
           <button aria-pressed={tab === 'images'} onClick={() => setTab('images')}>Изображения</button>
           <button aria-pressed={tab === 'compare'} onClick={() => setTab('compare')}>Сравнение</button>
+          <button aria-pressed={tab === 'photos'} onClick={() => setTab('photos')}>Реакции на фото</button>
           <button aria-pressed={tab === 'performance'} onClick={() => setTab('performance')}>Производительность</button>
           <button className="lab-link" onClick={settings}>Настройки движков</button>
         </div>
         {s.gpu.source !== 'nvml' && <p className="lab-alert">Нет данных NVML. Для запуска теста нужен доступ к видеокарте NVIDIA. Проверьте драйвер.</p>}
         {s.state === 'blocked' && <p className="lab-alert">Запуск приостановлен. Освободите память и нажмите «Проверить заново» в обзоре.</p>}
+        {tab==='photos' && <section className="surface form-section">
+          <h2>Как модели реагируют на фотографию</h2>
+          <p>Выберите снимок с компьютера. Получите одну реакцию или сравните до восьми вариантов на одном снимке.</p>
+          <p className="muted">Попробуйте прямой ответ двух моделей со зрением. Затем добавьте вариант, в котором одна описывает фото, а другая отвечает.</p>
+          <DiscussPhoto source={{preferred:model}} label="Выбрать фото и обсудить" disabled={s.state==='blocked'||s.gpu.source!=='nvml'}/>
+        </section>}
         <Comparison visible={tab==='compare'} blocked={s.state==='blocked' || s.gpu.source!=='nvml' || !!s.queue.length}
           refresh={refresh} notes={notes} saved={setNotes} notesError={notesError}/>
         <Performance visible={visible && tab === 'performance'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml' || !!s.queue.length}

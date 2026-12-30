@@ -44,7 +44,7 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     if ($Detector.ExitCode -ne 0) { throw 'Packaged face detector did not recognize the demo portrait.' }
     $env:VELVET_TEST_7ZIP = Join-Path $SevenZip 'x64/7za.exe'
     $env:PYTHONPATH = Join-Path $PWD 'backend'
-    & $Python -m pytest -q backend/tests/test_engine_setup.py backend/tests/test_engine_runtime.py backend/tests/test_lab.py backend/tests/test_lab016.py backend/tests/test_lab017.py backend/tests/test_lab018.py backend/tests/test_lab019.py backend/tests/test_face.py backend/tests/test_image_graphs.py backend/tests/test_comfy.py backend/tests/test_support.py
+    & $Python -m pytest -q backend/tests/test_engine_setup.py backend/tests/test_engine_runtime.py backend/tests/test_lab.py backend/tests/test_lab016.py backend/tests/test_lab017.py backend/tests/test_lab018.py backend/tests/test_lab019.py backend/tests/test_lab021.py backend/tests/test_face.py backend/tests/test_image_graphs.py backend/tests/test_comfy.py backend/tests/test_support.py
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     Remove-Item Env:VELVET_TEST_7ZIP
 }

@@ -63,7 +63,12 @@ export function useDiscussion(scene: string, setScene: (value: string, changes:D
     setHistory([]);
     setMessage('');
   }
-  return {open, setOpen, together, snapshot, load, canContinue: context?.source === source, history, message, setMessage, candidate, setCandidate, send, accept, reject, stale, reset};
+  function appendPhoto(item:Exchange) {
+    setOpen(true);
+    setHistory(old=>[...old,item].slice(-20));
+    setContext(old=>({source,pairs:[...(old?.source===source?old.pairs:[]),item].slice(-2)}));
+  }
+  return {open, setOpen, together, snapshot, appendPhoto, load, canContinue: context?.source === source, history, message, setMessage, candidate, setCandidate, send, accept, reject, stale, reset};
 }
 
 export function SceneDiscussion({dialog: d, ask, disabled, available,clearUndo}: {

@@ -130,7 +130,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             length = request.headers.get("content-length", "")
             if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 11 * 1024**2:
                 return JSONResponse({"code": "size", "message": "Выберите одно фото до 8 МиБ."}, 413)
-        if request.method == "POST" and request.url.path == prefix + "/lab/images":
+        if request.method == "POST" and request.url.path in (prefix + "/lab/images", prefix + "/studio/images"):
             length = request.headers.get("content-length", "")
             if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 23 * 1024**2:
                 return JSONResponse({"code": "size", "message": "Слишком большой запрос. Референс и сцена до 8 МиБ каждый."}, 413)
@@ -788,10 +788,17 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
 
     @app.post(prefix + "/lab/images")
     async def lab_image(body: ImageTest):
+        return submit_image(body, studio=False)
+
+    @app.post(prefix + "/studio/images")
+    async def studio_image(body: ImageTest):
+        return submit_image(body, studio=True)
+
+    def submit_image(body, *, studio):
         image_manager()
         try:
             image_graphs.build(body.binding, body.params)
-            return {"id": app.state.jobs.submit_test(body)}
+            return {"id": app.state.jobs.submit_test(body, studio=studio)}
         except EngineError as error:
             fail("image", str(error), 409)
         except (OSError, ValueError, KeyError, TypeError):
@@ -799,14 +806,21 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
 
     @app.get(prefix + "/lab/images/{key}")
     def lab_picture(key: str):
+        return picture(key, studio=False)
+
+    @app.get(prefix + "/studio/images/{key}")
+    def studio_picture(key: str):
+        return picture(key, studio=True)
+
+    def picture(key, *, studio):
         manager = image_manager()
         try:
-            path = picture_path(manager.storage, key)
+            path = picture_path(manager.storage, key, studio=studio)
             if path.stat().st_size <= 16 * 1024 * 1024:
                 return Response(path.read_bytes(), media_type="image/png")
         except (EngineError, OSError):
             pass
-        fail("image_missing", "Файл теста недоступен.", 404)
+        fail("image_missing", "Изображение недоступно.", 404)
 
     @app.get(prefix + "/lab/jobs/{key}")
     async def lab_job(key: str):

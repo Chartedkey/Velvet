@@ -169,8 +169,29 @@ function Stats({ metrics: m }: { metrics: Metrics }) {
   </section>;
 }
 
-export function LabView({ lab, settings, visible }: { lab: Lab; settings: () => void; visible: boolean }) {
+export function StudioView({ lab, visible, configure }: { lab: Lab; visible: boolean; configure: () => void }) {
+  const s = lab.snapshot;
+  return <main hidden={!visible} className={visible ? 'view-scroll lab studio' : undefined}>
+    <div className="lab-inner">
+      {visible && <header className="view-heading">
+        <h1>Студия</h1>
+        <p>Создайте сцену с помощником или используйте готовый промт.</p>
+      </header>}
+      {lab.issue && <p className="lab-alert" role="alert">{lab.issue}</p>}
+      {!s && !lab.issue && <p>Проверяем оборудование…</p>}
+      {s?.enabled && <>
+        {s.gpu.source !== 'nvml' && <p className="lab-alert">Нет данных NVML. Проверьте драйвер NVIDIA.</p>}
+        {s.state === 'blocked' && <p className="lab-alert">Освободите память и нажмите «Проверить заново» в обзоре «Тестирования ИИ».</p>}
+        <ImageLab visible={visible} studio={{ configure, queue: s.queue }} selectedText={s.preferences.selection}
+          blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={lab.refresh}/>
+      </>}
+    </div>
+  </main>;
+}
+
+export function LabView({ lab, settings, visible, imageSettings }: { imageSettings: number; lab: Lab; settings: () => void; visible: boolean }) {
   const [tab, setTab] = useState<'overview' | 'text' | 'images' | 'compare' | 'performance'>('overview');
+  useEffect(() => { if (imageSettings) setTab('images'); }, [imageSettings]);
   const [latest, setLatest] = useState<Reading>();
   const [notes,setNotes] = useState<Record<string,string>>({});
   const [notesError,setNotesError] = useState('');

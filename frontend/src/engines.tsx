@@ -94,7 +94,7 @@ export function EngineSettings() {
     {!status && !error && <p className="muted" role="status">Проверяем расположение движков…</p>}
     {status?.enabled === false && <p className="muted">Установка и подключение движков доступны в установленном Velvet для Windows.</p>}
     {status?.enabled && <>
-      <p className="muted">Чат и студия работают в деморежиме. Просмотр моделей не запускает генерацию.</p>
+      <p className="muted">Для Студии сохраните модель в разделе «Тестирование ИИ → Изображения». Просмотр моделей не запускает генерацию.</p>
       {status.preferences && <ProtectionSettings policy={status.preferences.protection} disabled={disabled}
         save={protection => void save({ protection })}/>}
       {status.preferences && <div>

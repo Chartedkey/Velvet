@@ -50,12 +50,12 @@ export function Gallery({ media, linked, mutate, replay }: {
   const localDate = (iso: string) => new Date(iso).toLocaleDateString('sv-SE');
   const filtered = media.filter(item => (!favorite || item.favorite) && (!date || localDate(item.created_at) === date)).slice().reverse();
   return <div className="view-scroll">
-    <Heading title="Галерея" subtitle="Демонстрационные иллюстрации и их параметры." />
+    <Heading title="Галерея" subtitle="Демонстрационные иллюстрации и их параметры. Работы локальной Студии хранятся в Media\Studio." />
     <div className="toolbar">
       <button className="button subtle" aria-pressed={favorite} onClick={() => setFavorite(!favorite)}><Heart size={16} /> Избранное</button>
       <label className="inline-field">Дата<input type="date" value={date} onChange={event => setDate(event.target.value)} /></label>
     </div>
-    {!filtered.length && <div className="empty surface"><Images size={31} /><h2>Здесь пока нет иллюстраций</h2><p>Создайте сцену в студии или измените фильтры.</p></div>}
+    {!filtered.length && <div className="empty surface"><Images size={31} /><h2>Здесь пока нет иллюстраций</h2><p>Измените фильтры или создайте демо-иллюстрацию из чата.</p></div>}
     <div className="gallery-grid">{filtered.map(item => <article key={item.id} className="surface media-card">
       <button className="media-image" onClick={() => setSelected(item.id)} aria-label={'Открыть: ' + item.parameters.prompt}><img src={item.url} alt={item.parameters.prompt} /></button>
       <div className="media-caption"><div><strong>{item.parameters.prompt}</strong><p className="muted fine">{dateLabel(item.created_at)}</p></div>

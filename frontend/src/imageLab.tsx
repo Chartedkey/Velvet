@@ -10,6 +10,7 @@ import { ModelWizard } from './modelWizard';
 import { PromptLibrary, useArchive, type PromptText } from './promptLibrary';
 import { PromptHelper, usePrompt } from './promptHelper';
 import { useRun } from './labTools';
+import { EmptyFrame, FrameChoices, StudioModes, type Studio } from './studio';
 import { API, request } from './api';
 
 type Values = Record<string, string | number>;
@@ -37,11 +38,16 @@ const nameOf = (model: Model) => model.display_name || model.components.checkpoi
 const noPrompt = (values: Values) => Object.fromEntries(Object.entries(values)
   .filter(([k, v]) => !['positive', 'negative'].includes(k) && (k !== 'seed' || v !== '')));
 
-export function ImageLab({ visible, blocked, refresh, selectedText, onReading }: {
-  selectedText?: string | null; onReading: (r: Reading) => void; visible: boolean; blocked: boolean; refresh: () => void }) {
+export function ImageLab({ visible, blocked, refresh, selectedText, onReading, studio }: {
+  studio?: Studio;
+  selectedText?: string | null; onReading?: (r: Reading) => void; visible: boolean; blocked: boolean; refresh: () => void }) {
   const [config, setConfig] = useState<Config>();
   const [wizard, setWizard] = useState<Config>();
-  const [advanced, setAdvanced] = useState(true);
+  const [advanced, setAdvanced] = useState(!studio);
+  const simple = !!studio && !advanced;
+  const output = studio ? '/studio/images' : endpoint;
+  const folder = studio ? 'Media\\Studio' : 'Tests\\Images';
+  const [last, setLast] = useState<{body: object; memory: string}>();
   const [modelId, setModelId] = useState('');
   const [profileId, setProfileId] = useState('');
   const [files, setFiles] = useState<Record<string, string>>({});
@@ -55,11 +61,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const { active, result } = image;
   const archive = useArchive(visible);
   const [linked,setLinked] = useState<Pick<PromptText,'scene'|'original'>>({});
-  const helper = usePrompt(refresh, profileId, style, JSON.stringify([modelId, files]), archive);
+  const helper = usePrompt(refresh, profileId, style, JSON.stringify([modelId, files]), archive, !!studio);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
-  useEffect(() => { if (result) onReading(result); }, [result, onReading]);
+  useEffect(() => { if (result) onReading?.(result); }, [result, onReading]);
   const [reference, setReference] = useState<Reference>();
   const [tiled, setTiled] = useState(false);
   const [cpuEncoder, setCpuEncoder] = useState(false);
@@ -94,7 +100,19 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
     select(data, preferred ?? Object.keys(data.models)[0] ?? '');
   }
   useEffect(() => {
-    if (visible && !config) void perform(() => load());
+    if (!visible || busy) return;
+    if (!config) {
+      if (studio && selectedText) helper.setModel(selectedText);
+      void perform(() => load());
+    }
+    else if (studio) void perform(async () => {
+      const updated = await request<Config>(endpoint);
+      setConfig(updated);
+      if (!modelId || JSON.stringify(config.models[modelId]) !== JSON.stringify(updated.models[modelId])) {
+        select(updated, updated.models[modelId] ? modelId : Object.keys(updated.models)[0] ?? '');
+        if (modelId) setNote('Модели изменились. Проверьте выбранную конфигурацию перед запуском.');
+      }
+    });
   }, [visible]);
 
   if (!visible) return null;
@@ -115,10 +133,18 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
   const faceFiles = (config.face_files ?? []).filter(file => !file.optional || plusFace);
   const faceReady = !faceMode || (faceFiles.length === (plusFace ? 4 : 3) && faceFiles.every(file => file.ok));
   const ready = selected.every(row => row.file);
-  const canSubmit = ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
+  const available = !studio || !!data.models[modelId];
+  const valid = !studio || Object.entries(params).every(([key, value]) => {
+    const rule = data.constraints[key];
+    if (value === '') return key === 'seed';
+    if (rule.type === 'choice') return rule.choices.includes(String(value));
+    return Number(value) >= rule.min && Number(value) <= rule.max &&
+      (rule.type === 'float' || Number(value) % (rule.step || 1) === 0);
+  });
+  const canSubmit = available && valid && ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
     (manual ? !!detail.scene : !!prompt.trim() && helper.ready);
-  const originalUrl = result?.original ? API + endpoint + '/' + result.original : '';
-  const resultUrl = result?.image ? API + endpoint + '/' + result.id : undefined;
+  const originalUrl = result?.original ? API + output + '/' + result.original : '';
+  const resultUrl = result?.image ? API + output + '/' + result.id : undefined;
   const repeatUrl = originalUrl || resultUrl;
   async function repeat() {
     if (!repeatUrl || !reference) return;
@@ -205,170 +231,26 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
       detail ? (manual ? 'Готовая сцена' : 'Сцена ' + detail.sceneStrength + ' %') + ' · Лицо ' + detail.strength + ' %' :
         reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', plusFace && 'Plus Face', tiled && 'VAE по частям',
       allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
-    void image.start(endpoint, { binding, allow_ram: memory !== 'gpu',
+    const body = { binding, allow_ram: memory !== 'gpu',
       ...(reference && profileId === 'illustrious' ? { reference: {
         data: reference.url.split(',')[1], mode:reference.mode, strength:strength(reference),
         ...(faceMode ? {crop:reference.crop} : {}) } } : {}),
       ...(detail ? {detail:detailParams(detail)} : {}),
       tiled_vae: tiled, cpu_encoder: allowEncoder && cpuEncoder, bf16: allowBf16 && bf16,
-      params: { ...params, seed, positive: manual ? detail.prompt : prompt, ...(hasNegative ? { negative } : {}) } });
+      params: { ...params, seed, positive: manual ? detail.prompt : prompt, ...(hasNegative ? { negative } : {}) } };
+    setLast(undefined);
+    void image.start(output, body, studio ? () => setLast({body, memory}) : undefined);
   }
-  return <div className="image-lab">
-    <div className="lab-selector surface">
-      <label>Мои модели
-        <select value={modelId} disabled={disabled} onChange={e => select(data, e.target.value)}>
-          <option value="">Новая конфигурация</option>
-          {Object.entries(data.models).map(([id, model]) => <option key={id} value={id}>{nameOf(model)}</option>)}
-        </select>
-      </label>
-      <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
-        setWizard(await request<Config>(endpoint));
-      })}><Plus size={16}/>Добавить модель</button>
-      <input hidden ref={input} type="file" accept=".json,application/json" onChange={e => {
-        const f = e.target.files?.[0]; if (f) importConfig(f); e.target.value = '';
-      }} />
-      <button className="button subtle" disabled={disabled} onClick={() => input.current?.click()}><FileUp size={16}/>Импорт JSON</button>
-      <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
-        const updated = await request<Config>(endpoint); setConfig(updated); setNote('Список файлов обновлён.');
-      })}><RefreshCw size={16}/>Обновить файлы</button>
-      {data.notes_error ? <small className="muted">{data.notes_error}</small> : noteKey &&
-        <ModelNote key={noteKey} file={noteKey} text={data.notes?.[noteKey] || ''}
-          saved={notes => setConfig(current => current && {...current, notes})}/>}
-    </div>
-    {note && <div className="lab-feedback" role="status">{note}</div>}
-    <form className="image-grid" onSubmit={e => { e.preventDefault(); if (canSubmit) submit(); }}>
-      <div className="image-left">
-        <section className="surface lab-options">
-          <h2><Images size={18}/>Сцена</h2>
-          {!manual && <><PromptHelper helper={helper} save={setLibrary} disabled={disabled} selected={selectedText} canNegate={hasNegative}
-            apply={draft => {
-              if ((prompt || negative) && !window.confirm('Заменить текущие поля промта подготовленным текстом?')) return;
-              setLinked(helper.description);
-              setPrompt(draft.positive); setNegative(draft.negative || ''); helper.setApplied(true);
-            }}/>
-          <label>Промт · {tags ? 'теги' : 'описание'}
-            <textarea required value={prompt} maxLength={4096} rows={3} disabled={disabled} placeholder="Опишите изображение…"
-              onChange={e => { if (!e.target.value.trim()) setLinked({}); setPrompt(e.target.value); }}/></label></>}
-          {hasNegative ? <label>Негативный промт<textarea rows={2} maxLength={4096} placeholder="Необязательно"
-            disabled={disabled} value={negative} onChange={e => setNegative(e.target.value)}/></label>
-            : <span className="fine muted">В этом графе CFG равен 1. Негативный промт отключён.</span>}
-          {!manual && <div className="reference-actions">
-            <button type="button" className="button subtle small" disabled={disabled}
-              onClick={() => setLibrary('browse')}><Library size={15}/>Мои промты</button>
-            <button type="button" className="button subtle small" disabled={disabled || !prompt.trim() || (!!detail && !detail.prompt.trim())}
-              onClick={() => setLibrary(snapshot(params.seed === '' ? undefined : Number(params.seed)))}>
-              <Bookmark size={15}/>Сохранить промт</button>
-            <button type="button" className="text-button" disabled={disabled} onClick={() => {
-              setLinked({});
-              setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
-                : 'A small red cabin among pine trees in the mountains at sunrise, soft light.');}}>Пример сцены</button>
-          </div>}
-          {profileId === 'illustrious'
-            ? <ReferenceInput value={reference} set={changeReference} width={Number(params.width)}
-              height={Number(params.height)} resultUrl={resultUrl || originalUrl}
-              files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
-              busy={setBusy} disabled={disabled}/>
-            : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>}
-          <label>Размещение весов<select value={memory} disabled={disabled} onChange={e => {
-            setMemory(e.target.value); setCpuEncoder(false); setBf16(false);
-          }}>
-            <option value="gpu">Только GPU</option>
-            <option value="balanced">Сбалансированный · разрешить RAM</option>
-            <option value="conserve">Экономия VRAM · разрешить RAM</option>
-          </select></label>
-          <small className="muted">{memory === 'gpu' ? 'Весам доступна только видеопамять.' :
-            'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5' : '1') + ' ГиБ.'}
-            {memory === 'conserve' && ' Динамическое распределение VRAM отключено.'}
-            {' '}При смене режима Velvet перезапустит свой ComfyUI. С RAM генерация может замедлиться.</small>
-          {faceMode && memory === 'gpu' && <small className="lab-alert">IP-Adapter и CLIP Vision требуют дополнительной памяти.
-            На 12 ГиБ VRAM рекомендуем «Экономия VRAM · разрешить RAM».</small>}
-          <details className="lab-tuning">
-            <summary>Память и совместимость · до смены модели</summary>
-            <label className="check"><input type="checkbox" checked={tiled} disabled={disabled}
-              onChange={e => setTiled(e.target.checked)}/>Декодировать VAE по частям</label>
-            <small className="muted">Уменьшает размер обрабатываемой области до 512 пикселей. Возможны замедление и швы.</small>
-            {!!profile.slots.text_encoder && <label className="check"><input type="checkbox"
-              checked={allowEncoder && cpuEncoder} disabled={disabled || !allowEncoder}
-              onChange={e => setCpuEncoder(e.target.checked)}/>Текстовый энкодер на CPU</label>}
-            {['krea2', 'krea2_turbo'].includes(profileId) && <label className="check"><input type="checkbox"
-              checked={allowBf16 && bf16} disabled={disabled || !allowBf16}
-              onChange={e => setBf16(e.target.checked)}/>Krea 2 · вычисления BF16 при ошибке FP8</label>}
-            {!!profile.slots.text_encoder && <small className="muted">Для этих экспериментальных режимов разрешите RAM.
-              Расход памяти и время могут вырасти. Настройки действуют до смены модели.</small>}
-          </details>
-          {alert}
-          {image.error && <div role="alert" className="lab-alert">{image.error}</div>}
-          {plusFace && !faceReady && <small className="lab-alert">Проверьте файлы в разделе компонентов IP-Adapter выше.</small>}
-          {active ? <button className="button subtle" type="button" disabled={busy || image.cancelling}
+  const action = active ? <button className="button subtle" type="button" disabled={busy || image.cancelling}
             onClick={() => void image.cancel()}>
             <Square size={15}/>{image.cancelling ? 'Останавливаем генерацию…' : 'Остановить генерацию'}</button>
             : <button className="button primary" disabled={!canSubmit}>
-              <Sparkles size={16}/>{manual ? 'Обработать лицо' : detail ? 'Создать сцену и обработать лицо' : 'Создать изображение'}</button>}
-        </section>
-        <section className="surface image-result">
-          {active && result?.pass_name && <strong>{result.pass_name === 'scene' ? '1 · Сцена' : originalUrl ? '2 · Лицо' : 'Обработка лица'}</strong>}
-          <h2>{result ? stages[result.phase] || result.phase : active ? 'Ожидание' : 'Результат теста'}</h2>
-          {result && <small>{usedModel}</small>}
-          {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
-          {result && <RunStats data={result}/> }
-          {!active && !result && <p className="muted">Здесь появится изображение. Тестовые PNG сохраняются в Tests\Images отдельно от галереи.</p>}
-          {result?.image && <>
-            <a href={API + endpoint + '/' + result.id} download={result.image}>
-              <img src={API + endpoint + '/' + result.id} alt="Результат генерации"/>
-              <span><Download size={15}/> Скачать PNG</span>
-            </a>
-            <small>Tests\Images\{result.image}</small>
-          </>}
-          {resultUrl && usedScene && <FaceComparison before={usedScene.url} after={resultUrl} crop={usedScene.crop}/>}
-          {resultUrl && originalUrl && result?.detected_crop &&
-            <FaceComparison before={originalUrl} after={resultUrl} crop={result.detected_crop}/>}
-          {originalUrl && result && <div className="original-scene">
-            <strong>Исходная сцена сохранена</strong>
-            <small>Seed {usedSeed} · Tests\Images\{result.original}.png</small>
-            <a href={originalUrl} download={result.original + '.png'}>
-              <img src={originalUrl} alt="Сцена до обработки лица"/>
-              <span><Download size={15}/> Скачать исходный PNG</span>
-            </a>
-          </div>}
-          {!active && faceMode && repeatUrl && !manual && <button type="button" className="button subtle" disabled={disabled}
-            onClick={() => void repeat()}>Обработать лицо на этом кадре</button>}
-          {result && !active && <small>Seed {usedSeed} · {((result.metrics.total_ms || 0) / 1000).toFixed(1)} с · Пики по системе
-            VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
-          {!active && result && <button type="button" className="text-button" disabled={disabled}
-            onClick={() => setParams({...params, seed: usedSeed})}>Подставить Seed результата</button>}
-          {repeatUrl && usedPrompt && <button type="button" className="button subtle" disabled={busy}
-            onClick={() => setLibrary(usedPrompt)}><Bookmark size={16}/>Сохранить промт результата</button>}
-          {!active && result?.report && <ReportExport report={result.report}/>}
-        </section>
-      </div>
-      <section className="surface lab-options">
-        <h2><SlidersHorizontal size={17}/>Компоненты и параметры</h2>
-        <label>Название модели<input value={displayName} maxLength={80} disabled={disabled} placeholder="По умолчанию — имя файла"
-          onChange={e => setDisplayName(e.target.value)}/></label>
-        <label className="check"><input type="checkbox" checked={advanced} onChange={e => setAdvanced(e.target.checked)}/>Расширенные настройки</label>
-        {!advanced && <small className="model-file">{profile.label} · {files.checkpoint || files.diffusion_model || 'Файл не выбран'}
-          {!ready && ' · Проверьте файлы в расширенных настройках.'}</small>}
-        {advanced && <>
-        <label>Профиль графа<select value={profileId} disabled={disabled} onChange={e => select(data, '', e.target.value)}>
-          {Object.entries(data.profiles).map(([id, p]) => <option value={id} key={id}>{p.label}</option>)}
-        </select></label>
-        <label>Формат промта<select value={style} disabled={disabled} onChange={e => setStyle(e.target.value)}>
+              <Sparkles size={16}/>{manual ? 'Обработать лицо' : detail ? 'Создать сцену и обработать лицо' : 'Создать изображение'}</button>;
+  const format = <label>Формат промта<select value={style} disabled={disabled} onChange={e => setStyle(e.target.value)}>
           <option value="auto">Авто · {profile.style === 'tags' ? 'теги' : 'связное описание'} по профилю</option>
           <option value="tags">Теги</option><option value="natural">Связное описание</option>
-        </select></label>
-        {selected.map(({ key, options, file }) => <label key={key}>{labels[key]}
-          <select value={files[key] || ''} required disabled={disabled} onChange={e => {
-            setFiles({ ...files, [key]: e.target.value }); setMemory('gpu');
-            setTiled(false); setBf16(false); setCpuEncoder(false);
-          }}>
-            <option value="" disabled>Выберите файл</option>
-            {files[key] && !file && <option disabled value={files[key]}>Не найден · {files[key]}</option>}
-            {options.map(f => <option key={f.name} value={f.name}>{f.name}</option>)}
-          </select>
-        </label>)}
-        </>}
-        <small className="muted">{ready ? 'Размер файлов на диске · ' + gib(bytes / 1048576) : 'Выберите все файлы. Сверка с API пройдёт при запуске.'}
-          {profile.slots.checkpoint && ' · Для профиля нужны встроенные энкодеры и VAE'}</small>
+        </select></label>;
+  const parameters = <>
         <div className="form-grid">
           {Object.entries(params).map(([key, value]) => {
             if (!advanced && !['width','height','steps','seed'].includes(key)) return null;
@@ -395,12 +277,215 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading }:
           <small><b>Сэмплер и планировщик.</b> Первый задаёт способ удаления шума, второй распределяет уровни шума по шагам. Оба меняют детали даже при одинаковом Seed.</small>
           <small><b>Размещение весов.</b> Перенос части модели в RAM освобождает VRAM и может замедлить генерацию. Низкая точность весов часто уменьшает размер файла. Пиковое потребление зависит и от вычислений.</small>
         </details>
+  </>;
+  const preset = { ...profile.defaults, ...data.models[modelId]?.defaults };
+  const size = {width: Number(params.width), height: Number(params.height)};
+  const queuePosition = studio ? studio.queue.findIndex(job => job.id === active) + 1 : 0;
+  const showFields = !simple || helper.mode === 'original' || helper.applied || !!prompt;
+  const memoryLabel = (value: string) => value === 'gpu' ? 'Только GPU' : value === 'balanced' ? 'GPU и RAM' : 'Экономия VRAM с RAM';
+  return <div className="image-lab">
+    {studio ? <StudioModes configure={studio.configure} advanced={advanced} change={setAdvanced}/> :
+    <div className="lab-selector surface">
+      <label>Мои модели
+        <select value={modelId} disabled={disabled} onChange={e => select(data, e.target.value)}>
+          <option value="">Новая конфигурация</option>
+          {Object.entries(data.models).map(([id, model]) => <option key={id} value={id}>{nameOf(model)}</option>)}
+        </select>
+      </label>
+      <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
+        setWizard(await request<Config>(endpoint));
+      })}><Plus size={16}/>Добавить модель</button>
+      <input hidden ref={input} type="file" accept=".json,application/json" onChange={e => {
+        const f = e.target.files?.[0]; if (f) importConfig(f); e.target.value = '';
+      }} />
+      <button className="button subtle" disabled={disabled} onClick={() => input.current?.click()}><FileUp size={16}/>Импорт JSON</button>
+      <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
+        const updated = await request<Config>(endpoint); setConfig(updated); setNote('Список файлов обновлён.');
+      })}><RefreshCw size={16}/>Обновить файлы</button>
+      {data.notes_error ? <small className="muted">{data.notes_error}</small> : noteKey &&
+        <ModelNote key={noteKey} file={noteKey} text={data.notes?.[noteKey] || ''}
+          saved={notes => setConfig(current => current && {...current, notes})}/>}
+    </div>}
+    {note && <div className="lab-feedback" role="status">{note}</div>}
+    <form className="image-grid" onKeyDown={e => {
+      if (studio && e.key === 'Enter' && e.target instanceof HTMLInputElement && ['text','number'].includes(e.target.type)) e.preventDefault();
+    }} onSubmit={e => { e.preventDefault(); if (canSubmit) submit(); }}>
+      <div className="image-left">
+        <section className="surface lab-options">
+          {studio && <>
+            <label>Модель изображения
+              <select value={modelId} disabled={disabled || !available} onChange={e => select(data, e.target.value)}>
+                {!available && <option value="">Нет сохранённых моделей</option>}
+                {Object.entries(data.models).map(([id, model]) => <option key={id} value={id}>{nameOf(model)}</option>)}
+              </select>
+            </label>
+            {!available || !ready ? <div className="lab-alert">
+              {available ? 'Не найдены компоненты модели.' : 'Сначала добавьте модель и сохраните её настройки.'}
+              {' '}<button type="button" className="text-button" onClick={studio.configure}>Открыть «Тестирование ИИ»</button>
+            </div> : <small className="muted">{profile.label} · {tags ? 'Теги' : 'Связное описание'} · {memoryLabel(memory)}</small>}
+            {noteKey && data.notes?.[noteKey] && <details className="lab-tuning">
+              <summary>Заметка о модели</summary><p className="model-file">{data.notes[noteKey]}</p>
+            </details>}
+            {!manual && <FrameChoices size={size} disabled={disabled}
+              preset={{width:Number(preset.width),height:Number(preset.height)}} set={next => setParams({...params,...next})}/>}
+            {advanced && <><h2><SlidersHorizontal size={17}/>Параметры кадра</h2>{format}{parameters}</>}
+            {simple && <small className="muted">Шаги · {params.steps} · Seed {params.seed === '' ? 'случайный' : params.seed}
+              {params.cfg !== undefined && ' · CFG ' + params.cfg}
+              {tiled && ' · VAE по частям'}{cpuEncoder && ' · Энкодер на CPU'}{bf16 && ' · BF16'}</small>}
+          </>}
+          <h2><Images size={18}/>Сцена</h2>
+          {!manual && <><PromptHelper simple={simple} helper={helper} save={setLibrary} disabled={disabled} selected={selectedText} canNegate={hasNegative}
+            apply={draft => {
+              if ((prompt || negative) && !window.confirm('Заменить текущие поля промта подготовленным текстом?')) return;
+              setLinked(helper.description);
+              setPrompt(draft.positive); setNegative(draft.negative || ''); helper.setApplied(true);
+            }}/>
+          {showFields && <label>Промт · {tags ? 'теги' : 'описание'}
+            <textarea required value={prompt} maxLength={4096} rows={3} disabled={disabled} placeholder="Опишите изображение…"
+              onChange={e => { if (!e.target.value.trim()) setLinked({}); setPrompt(e.target.value); }}/></label>}</>}
+          {(!simple || !!negative || manual) && (hasNegative ? <label>Негативный промт<textarea rows={2} maxLength={4096} placeholder="Необязательно"
+            disabled={disabled} value={negative} onChange={e => setNegative(e.target.value)}/></label>
+            : <span className="fine muted">В этом графе CFG равен 1. Негативный промт отключён.</span>)}
+          {!manual && <div className="reference-actions">
+            <button type="button" className="button subtle small" disabled={disabled}
+              onClick={() => setLibrary('browse')}><Library size={15}/>Мои промты</button>
+            <button type="button" className="button subtle small" disabled={disabled || !prompt.trim() || (!!detail && !detail.prompt.trim())}
+              onClick={() => setLibrary(snapshot(params.seed === '' ? undefined : Number(params.seed)))}>
+              <Bookmark size={15}/>Сохранить промт</button>
+            {(!studio || helper.mode === 'original') && <button type="button" className="text-button" disabled={disabled} onClick={() => {
+              setLinked({});
+              setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
+                : 'A small red cabin among pine trees in the mountains at sunrise, soft light.');}}>Пример сцены</button>}
+          </div>}
+          {(!simple || reference) && (profileId === 'illustrious'
+            ? <ReferenceInput value={reference} set={changeReference} width={Number(params.width)}
+              height={Number(params.height)} resultUrl={resultUrl || originalUrl}
+              files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
+              busy={setBusy} disabled={disabled}/>
+            : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>)}
+          {!simple && <><label>Размещение весов<select value={memory} disabled={disabled} onChange={e => {
+            setMemory(e.target.value); setCpuEncoder(false); setBf16(false);
+          }}>
+            <option value="gpu">Только GPU</option>
+            <option value="balanced">Сбалансированный · разрешить RAM</option>
+            <option value="conserve">Экономия VRAM · разрешить RAM</option>
+          </select></label>
+          <small className="muted">{memory === 'gpu' ? 'Весам доступна только видеопамять.' :
+            'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5' : '1') + ' ГиБ.'}
+            {memory === 'conserve' && ' Динамическое распределение VRAM отключено.'}
+            {' '}При смене режима Velvet перезапустит свой ComfyUI. С RAM генерация может замедлиться.</small>
+          {faceMode && memory === 'gpu' && <small className="lab-alert">IP-Adapter и CLIP Vision требуют дополнительной памяти.
+            На 12 ГиБ VRAM рекомендуем «Экономия VRAM · разрешить RAM».</small>}
+          <details className="lab-tuning">
+            <summary>Память и совместимость · до смены модели</summary>
+            <label className="check"><input type="checkbox" checked={tiled} disabled={disabled}
+              onChange={e => setTiled(e.target.checked)}/>Декодировать VAE по частям</label>
+            <small className="muted">Уменьшает размер обрабатываемой области до 512 пикселей. Возможны замедление и швы.</small>
+            {!!profile.slots.text_encoder && <label className="check"><input type="checkbox"
+              checked={allowEncoder && cpuEncoder} disabled={disabled || !allowEncoder}
+              onChange={e => setCpuEncoder(e.target.checked)}/>Текстовый энкодер на CPU</label>}
+            {['krea2', 'krea2_turbo'].includes(profileId) && <label className="check"><input type="checkbox"
+              checked={allowBf16 && bf16} disabled={disabled || !allowBf16}
+              onChange={e => setBf16(e.target.checked)}/>Krea 2 · вычисления BF16 при ошибке FP8</label>}
+            {!!profile.slots.text_encoder && <small className="muted">Для этих экспериментальных режимов разрешите RAM.
+              Расход памяти и время могут вырасти. Настройки действуют до смены модели.</small>}
+          </details></>}
+          {alert}
+          {!studio && image.error && <div role="alert" className="lab-alert">{image.error}</div>}
+          {plusFace && !faceReady && <small className="lab-alert">Проверьте файлы в разделе компонентов IP-Adapter выше.</small>}
+          {!studio && action}
+        </section>
+        <section className="surface image-result">
+          {active && result?.pass_name && <strong>{result.pass_name === 'scene' ? '1 · Сцена' : originalUrl ? '2 · Лицо' : 'Обработка лица'}</strong>}
+          {studio && <>
+            {action}
+            {!valid && <small className="lab-alert">Проверьте значения параметров в расширенном режиме.</small>}
+            {!active && !manual && !helper.ready && <small>Подготовьте промт и перенесите его в поля или отключите помощника для своего текста.</small>}
+            {image.error && <div role="alert" className="lab-alert">{image.error}</div>}
+          </>}
+          <h2 aria-live="polite">{studio && result?.status === 'cancelled' ? 'Генерация остановлена' :
+            studio && result?.status === 'failed' ? 'Не удалось завершить генерацию' :
+            result ? stages[result.phase] || result.phase : active ? 'Ожидание' : studio ? 'Предпросмотр' : 'Результат теста'}</h2>
+          {!!queuePosition && result?.phase === 'queued' && <small>Место в очереди · {queuePosition}</small>}
+          {result && <small>{usedModel}</small>}
+          {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
+          {result && (!studio || active) && <RunStats data={result}/>}
+          {studio && !result && !active && <EmptyFrame {...size}/>}
+          {studio && <small>Кадры сохраняются в Media\Studio внутри папки Velvet.</small>}
+          {!studio && !active && !result && <p className="muted">Здесь появится изображение. Тестовые PNG сохраняются в Tests\Images отдельно от галереи.</p>}
+          {result?.image && <>
+            <a href={resultUrl} download={result.image}>
+              <img src={resultUrl} alt="Результат генерации"/>
+              <span><Download size={15}/> Скачать PNG</span>
+            </a>
+            <small>{folder}\{result.image}</small>
+          </>}
+          {resultUrl && usedScene && <FaceComparison before={usedScene.url} after={resultUrl} crop={usedScene.crop}/>}
+          {resultUrl && originalUrl && result?.detected_crop &&
+            <FaceComparison before={originalUrl} after={resultUrl} crop={result.detected_crop}/>}
+          {originalUrl && result && <div className="original-scene">
+            <strong>Исходная сцена сохранена</strong>
+            <small>Seed {usedSeed} · {folder}\{result.original}.png</small>
+            <a href={originalUrl} download={result.original + '.png'}>
+              <img src={originalUrl} alt="Сцена до обработки лица"/>
+              <span><Download size={15}/> Скачать исходный PNG</span>
+            </a>
+          </div>}
+          {!active && faceMode && repeatUrl && !manual && <button type="button" className="button subtle" disabled={disabled}
+            onClick={() => void repeat()}>Обработать лицо на этом кадре</button>}
+          {result && !active && <small>Seed {usedSeed} · {((result.metrics.total_ms || 0) / 1000).toFixed(1)} с · Пики по системе
+            VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
+          {studio && last && resultUrl && !active && <>
+            <button type="button" className="button subtle" disabled={disabled || blocked}
+              onClick={() => void image.start(output, last.body)}><RefreshCw size={15}/>Повторить с теми же параметрами</button>
+            <small>Повтор использует промт, модель, Seed и референсы этого кадра · {memoryLabel(last.memory)}. Текущие поля сохранятся.</small>
+          </>}
+          {studio && result && !active && <details className="lab-tuning">
+            <summary>Подробности генерации</summary><RunStats data={result}/>
+            {result.report && <ReportExport report={result.report}/>}
+          </details>}
+          {!active && result && <button type="button" className="text-button" disabled={disabled}
+            onClick={() => setParams({...params, seed: usedSeed})}>Подставить Seed результата</button>}
+          {repeatUrl && usedPrompt && <button type="button" className="button subtle" disabled={busy}
+            onClick={() => setLibrary(usedPrompt)}><Bookmark size={16}/>Сохранить промт результата</button>}
+          {studio && !active && result && <button type="button" className="text-button" disabled={disabled}
+            onClick={() => { image.clear(); setLast(undefined); setUsedScene(undefined); setUsedPrompt(undefined); }}>
+            Скрыть результат и оставить PNG на диске</button>}
+          {!studio && !active && result?.report && <ReportExport report={result.report}/>}
+        </section>
+      </div>
+      {!studio && <section className="surface lab-options">
+        <h2><SlidersHorizontal size={17}/>Компоненты и параметры</h2>
+        <label>Название модели<input value={displayName} maxLength={80} disabled={disabled} placeholder="По умолчанию — имя файла"
+          onChange={e => setDisplayName(e.target.value)}/></label>
+        <label className="check"><input type="checkbox" checked={advanced} onChange={e => setAdvanced(e.target.checked)}/>Расширенные настройки</label>
+        {!advanced && <small className="model-file">{profile.label} · {files.checkpoint || files.diffusion_model || 'Файл не выбран'}
+          {!ready && ' · Проверьте файлы в расширенных настройках.'}</small>}
+        {advanced && <>
+        <label>Профиль графа<select value={profileId} disabled={disabled} onChange={e => select(data, '', e.target.value)}>
+          {Object.entries(data.profiles).map(([id, p]) => <option value={id} key={id}>{p.label}</option>)}
+        </select></label>
+        {format}
+        {selected.map(({ key, options, file }) => <label key={key}>{labels[key]}
+          <select value={files[key] || ''} required disabled={disabled} onChange={e => {
+            setFiles({ ...files, [key]: e.target.value }); setMemory('gpu');
+            setTiled(false); setBf16(false); setCpuEncoder(false);
+          }}>
+            <option value="" disabled>Выберите файл</option>
+            {files[key] && !file && <option disabled value={files[key]}>Не найден · {files[key]}</option>}
+            {options.map(f => <option key={f.name} value={f.name}>{f.name}</option>)}
+          </select>
+        </label>)}
+        </>}
+        <small className="muted">{ready ? 'Размер файлов на диске · ' + gib(bytes / 1048576) : 'Выберите все файлы. Сверка с API пройдёт при запуске.'}
+          {profile.slots.checkpoint && ' · Для профиля нужны встроенные энкодеры и VAE'}</small>
+        {parameters}
         <button type="button" className="button subtle" disabled={!ready || disabled} onClick={() => {
           const id = modelId || 'model_' + crypto.randomUUID();
           void perform(() => save({ ...data.models, [id]: binding }, id));
         }}><Save size={16}/>Сохранить настройки модели</button>
         <small className="muted">Сохраняются название, формат, размещение весов и параметры. Тексты промтов и случайный Seed не записываются.</small>
-      </section>
+      </section>}
     </form>
     {wizard && <ModelWizard initial={wizard} close={() => setWizard(undefined)} apply={(updated, key, components, conserve) => {
       setConfig(updated); select(updated, '', key); setFiles(components);

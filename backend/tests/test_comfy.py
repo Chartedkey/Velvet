@@ -21,6 +21,7 @@ from velvet.storage import Storage
 
 LAB = "/api/v1/lab"
 URL = LAB + "/images"
+STUDIO = "/api/v1/studio/images"
 FILES = {"checkpoints": "fixture.safetensors", "diffusion_models": "body.safetensors",
          "text_encoders": "te.safetensors", "vae": "vae.safetensors"}
 SPLIT = {"diffusion_model": FILES["diffusion_models"], "text_encoder": FILES["text_encoders"], "vae": FILES["vae"]}
@@ -186,6 +187,7 @@ def lab(tmp_path, monkeypatch):
                     "ram_total": 65536, "ram_free": 48000, "cpu": 7, "disk_free": 12345,
                 })
                 assert client.get(URL).status_code == 401
+                assert client.post(STUDIO, json=payload()).status_code == 401
                 client.post("/api/v1/session")
                 yield s
         finally:
@@ -193,8 +195,8 @@ def lab(tmp_path, monkeypatch):
             thread.join()
 
 
-def submit(s, body=None):
-    res = s.client.post(URL, json=body or payload())
+def submit(s, body=None, url=URL):
+    res = s.client.post(url, json=body or payload())
     assert res.status_code == 200
     return LAB + "/jobs/" + res.json()["id"]
 
@@ -222,6 +224,34 @@ def test_full_image_protocol(lab, profile, tmp_path):
     assert TEXT.encode() not in file.read_bytes()
     assert TEXT not in (tmp_path / "Data" / "image-models.json").read_text()
     assert lab.rm.pending_image is None and lab.rm.state == "idle"
+
+
+def test_studio_separate_clean_output(lab, tmp_path):
+    assert lab.client.post(STUDIO, json={**payload(), "studio": True}).status_code == 422
+    assert lab.client.post(STUDIO, json={**payload(), "cpu_encoder": True}).status_code == 422
+    job = finish(lab, submit(lab, url=STUDIO))
+    assert job["status"] == "completed" and job["studio"]
+    path = tmp_path / "Media/Studio" / job["image"]
+    assert lab.client.get(STUDIO + "/" + job["id"]).content == path.read_bytes()
+    assert lab.client.get(URL + "/" + job["id"]).status_code == 404
+    assert lab.client.get(STUDIO + "/" + job["image"]).status_code == 404
+    assert lab.body["prompt"]["4"]["inputs"]["text"] == TEXT
+    assert TEXT.encode() not in path.read_bytes() and TEXT not in json.dumps(job, ensure_ascii=False)
+    assert lab.client.get("/api/v1/state").json()["media"] == []
+    other = finish(lab, submit(lab))
+    assert lab.client.get(STUDIO + "/" + other["id"]).status_code == 404
+
+
+def test_studio_queue_and_cancel(lab):
+    lab.action = "running"
+    job = submit(lab, url=STUDIO)
+    assert lab.started.wait(10)
+    second = submit(lab)
+    assert lab.client.get(second).json()["status"] == "queued"
+    assert lab.client.post(second + "/cancel").is_success
+    assert lab.client.post(job + "/cancel").is_success
+    assert finish(lab, job)["status"] == "cancelled"
+    assert lab.cancelled and lab.rm.state == "idle" and len(lab.graphs) == 1
 
 
 @pytest.mark.parametrize("reason", ["missing", "foreign", "external", "low", "path", "fail"])
@@ -270,13 +300,14 @@ def test_invalid_config_and_manual_ram(lab, monkeypatch):
     assert finish(lab, submit(lab, {**payload(), "allow_ram": True}))["status"] == "completed"
 
 
-def test_ollama_release_before_image(lab, monkeypatch):
+@pytest.mark.parametrize("url", [URL, STUDIO])
+def test_ollama_release_before_image(lab, monkeypatch, url):
     async def release(api):
         lab.events.append("ollama_release")
         lab.rm.resident = None
     monkeypatch.setattr(lab.rm, "release", release)
     lab.rm.resident = ("model", "digest", 4096)
-    assert finish(lab, submit(lab))["status"] == "completed"
+    assert finish(lab, submit(lab, url=url))["status"] == "completed"
     assert lab.events[0:2] == ["ollama_release", "/prompt"]
 
 
@@ -397,7 +428,8 @@ def detail_request(lab, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["auto", "manual", "miss", "fail_detail"])
-def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("url", [URL, STUDIO])
+def test_detail_protocol(lab, tmp_path, monkeypatch, mode, url):
     body = detail_request(lab, monkeypatch)
     crop = Crop(x=50, y=50, side=80)
     body["params"]["negative"] = "scene exclusions"
@@ -410,7 +442,7 @@ def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
     elif mode != "miss":
         monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=crop))
     lab.action = mode
-    result = finish(lab, submit(lab, body))
+    result = finish(lab, submit(lab, body, url))
     assert not list((tmp_path / "Tests/ComfyInput").iterdir())
     expected = ["/prompt", "view", "/free"]
     if mode == "auto":
@@ -422,7 +454,7 @@ def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
     report = json.dumps(result["report"])
     assert all(value not in report for value in ("local test prompt", "exclusions", "crop", "fixture", body["reference"]["data"]))
     if mode != "manual":
-        original = lab.client.get(URL + "/" + result["original"])
+        original = lab.client.get(url + "/" + result["original"])
         assert original.status_code == 200 and result["original"] != result["id"]
         assert Image.open(io.BytesIO(original.content)).getpixel((90, 90)) == (0, 0, 0)
         first = lab.graphs[0]["prompt"]
@@ -445,7 +477,7 @@ def test_detail_protocol(lab, tmp_path, monkeypatch, mode):
     assert graph["15"]["inputs"]["mask"] == ["14", 1]
     assert graph["14"]["inputs"]["image"] != graph["10"]["inputs"]["image"]
     assert result["metrics"]["graph_ms"] == result["metrics"]["detail_ms"] + result["metrics"].get("scene_ms", 0)
-    with Image.open(tmp_path / "Tests/Images" / result["image"]) as image:
+    with Image.open(tmp_path / ("Media/Studio" if url == STUDIO else "Tests/Images") / result["image"]) as image:
         assert image.size == ((320, 160) if mode == "manual" else (256, 256))
         assert image.getpixel((90, 90)) == (255, 0, 0)
         assert image.getpixel((0, 0)) == ((0, 0, 255) if mode == "manual" else (0, 0, 0))

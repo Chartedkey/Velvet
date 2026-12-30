@@ -244,3 +244,26 @@
 .scene-field .icon-btn { align-self:end; }
 .scene-change { display:flex; align-items:flex-start; gap:8px; overflow-wrap:anywhere; }
 .scene-change span { flex:1; min-width:0; }
+
+.studio .image-grid { display: block; }
+.studio .image-left { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
+.studio .lab-options, .studio .image-result { grid-template-columns: minmax(0,1fr); }
+.studio .image-result { position: sticky; top: 0; max-height: calc(100dvh - 128px); overflow: auto; }
+.studio .lab-helper { padding: 0; border: 0; background: transparent; }
+.studio .lab-options > h2 { border-top: 1px solid var(--line); padding-top: 15px; }
+.studio-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; font-size: .83rem; }
+.studio-bar .segmented, .studio .frame-choices { margin: 0; }
+.studio-bar .text-button { display: inline-flex; gap: 7px; align-items: center; }
+.studio .image-lab > .studio-bar { margin-bottom: 16px; }
+.studio .frame-choices { margin-top: 10px; }
+.studio .frame-choices button { flex: 1; justify-content: center; border-radius: 9px; padding: 10px 6px; }
+.studio .model-file { overflow-wrap: anywhere; white-space: pre-wrap; }
+.studio .empty-frame { display: grid; justify-items: center; align-content: center; gap: 22px; border-radius: 12px;
+  min-height: 46vh; padding: 20px; color: var(--accent);
+  background: radial-gradient(ellipse at 50% 30%, #392840, transparent 70%), #17131d; }
+.studio .empty-frame div { border: 1px dashed #926ea4; border-radius: 10px; display: grid; place-items: center; }
+@media (max-width: 1030px) {
+  .studio .image-left { grid-template-columns: minmax(0, 1fr); }
+  .studio .image-result { position: static; max-height: none; }
+  .studio .empty-frame { min-height: 20vh; }
+}

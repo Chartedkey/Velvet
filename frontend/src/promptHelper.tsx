@@ -3,7 +3,7 @@ import { AppearanceLibrary } from './appearance';
 import { clean, initialPlan, ScenePlan, SceneProjects, type Details, type Plan, type Project } from './scenePlan';
 import { type Ask, type Proposal, SceneDiscussion, useDiscussion } from './sceneDiscussion';
 import { MessageCircle, Sparkles, WandSparkles } from 'lucide-react';
-import { ModelSelect, useRun } from './labTools';
+import { memoryWait, ModelSelect, useRun } from './labTools';
 import type { PromptText, useArchive } from './promptLibrary';
 import type { Run } from './labTools';
 
@@ -21,7 +21,7 @@ type Version = {
   scene: string; original?: string; draft: Draft; settings: string; number: number;
   options: {plan?:Plan; mode: string; art: string; customArt: string; appearance: string; outfit:string; negative: boolean; weights: boolean};
 };
-type Response = Run & { draft?: Draft; proposal?: Proposal; metrics?: {continuations?: number} };
+type Response = Run & { reason?:string; comfy_stopped?:boolean; max_model_mib?:number; draft?: Draft; proposal?: Proposal; metrics?: {continuations?: number} };
 
 export function usePrompt(refresh: () => void, profile: string, style: string, signature: string, archive:ReturnType<typeof useArchive>, studio=false) {
   const [mode, setMode] = useState(studio ? 'adapt' : 'original');
@@ -275,7 +275,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       {h.archive.error && <small role="alert">История недоступна. {h.archive.error}</small>}
       {simple && !h.model && <small className="muted">Обновите список Ollama и выберите помощника. Для готового промта отключите помощника.</small>}
       {simple && h.mode !== 'adapt' && <small>Режим обработки · {modes[h.mode]}</small>}
-      <ModelSelect value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
+      <ModelSelect maxModelMiB={run.result?.max_model_mib} value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
       {h.together && <ScenePlan remember={h.rememberName} plan={h.plan} set={h.setPlan} disabled={disabled||!!h.dialog.candidate}/>}
       {h.together && h.dialog.candidate && <small className="muted">Примите или отклоните предложение, чтобы изменить персонажей и карточку.</small>}
       {(!simple || h.auto) && <label className="check"><input type="checkbox" checked={h.auto} disabled={disabled}
@@ -290,16 +290,20 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       {canNegate && (!simple || h.negative) && <label className="check"><input type="checkbox" checked={h.negative} disabled={disabled}
         onChange={e => h.setNegative(e.target.checked)}/>Подготовить негативный промт</label>}
       {run.active && <small role="status">{run.result?.phase === 'comfy_stop' ? 'Останавливаем ComfyUI…'
-        : run.result?.phase === 'waiting_vram' ? 'Проверяем свободную видеопамять…'
+        : run.result?.phase === 'waiting_vram' ? memoryWait(run.result)
         : run.result?.phase === 'loading' ? 'Загружаем модель Ollama…' : h.asking ? 'Обсуждаем сцену…' : 'Готовим промт…'}</small>}
       {run.active ? <button type="button" className="button subtle" disabled={run.cancelling} onClick={() => void run.cancel()}>{run.cancelling ? 'Останавливаем…' : 'Остановить подготовку'}</button>
         : <button type="button" className="button subtle" disabled={disabled || !available || pending}
           onClick={() => h.start(canNegate)}><Sparkles size={16}/>{draft ? 'Подготовить заново' : 'Подготовить промт'}</button>}
-      {run.error && <div role="alert" className="lab-alert">{run.error}</div>}
+      {run.error && <div role="alert" className="lab-alert">
+        {run.result?.reason==='preflight'&&<p>{run.result.comfy_stopped?'ComfyUI остановлен. ':''}Помощник не загружен · {h.model}</p>}
+        {run.error}
+        {run.result?.reason==='preflight'&&h.asking&&h.dialog.open&&!!h.dialog.message.trim()&&<p>Уточнение сохранено в поле выше. После освобождения памяти нажмите «Отправить» или Ctrl + Enter.</p>}
+      </div>}
       {run.result?.status === 'cancelled' && <small>Подготовка остановлена. Описание сохранено.</small>}
       {!h.dialog.open && (h.dialog.candidate || !!h.dialog.message.trim()) && <small className="muted">
         В быстром режиме используется только основное описание. В обсуждении есть непринятые изменения.</small>}
-      {h.dialog.open && !!h.dialog.message.trim() && !run.busy && <small className="muted">Отправьте уточнение или очистите его перед подготовкой промта.</small>}
+      {h.dialog.open && !!h.dialog.message.trim() && !run.busy && !run.error && <small className="muted">Отправьте уточнение или очистите его перед подготовкой промта.</small>}
       {h.versions.length > 1 && <label>Вариант промта<select disabled={disabled || pending} value={h.index}
         onChange={e => h.choose(Number(e.target.value))}>
         {h.versions.map((v, i) => <option key={v.number} value={i}>№ {v.number} · {v.draft.positive.slice(0, 52)}</option>)}

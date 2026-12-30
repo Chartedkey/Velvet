@@ -965,7 +965,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     async def lab_forget(key: str):
         if key in app.state.jobs.cancels:
             fail("busy", "Сначала остановите тест.", 409)
-        app.state.jobs.tests.pop(key, None)
+        app.state.jobs.forget_test(key)
         return {"deleted": True}
 
     @app.get(prefix + "/engines")

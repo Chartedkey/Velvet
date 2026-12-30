@@ -55,6 +55,10 @@ class TextRequest(StrictModel):
         return result
 
 
+class EmptyAnswer(EngineError):
+    """No visible content. Keep only the stop category, never reasoning text."""
+
+
 class MemoryLimit(EngineError):
     pass
 
@@ -142,8 +146,6 @@ def chunk(data, job, metrics, start, limit=None):
         job["text"] += part
     if data.get("done") is not True:
         return False
-    if not job["text"].strip():
-        raise EngineError("Нет видимого ответа. Увеличьте лимит ответа или отключите размышление.")
     tokens, duration = number(data, "eval_count"), number(data, "eval_duration")
     metrics.update(prompt_tokens=number(data, "prompt_eval_count"), tokens=tokens,
                    tokens_s=round(tokens * 1e9 / duration, 2) if duration and tokens is not None else None,
@@ -151,6 +153,12 @@ def chunk(data, job, metrics, start, limit=None):
                        not data.get("done_reason") and limit is not None and tokens is not None and tokens >= limit))
     metrics["stop_reason"] = ("limit" if metrics["limited"] else
                               "stop" if data.get("done_reason") == "stop" else "unknown")
+    if not job["text"].strip():
+        if metrics["limited"]:
+            raise EmptyAnswer(f"Лимит ответа исчерпан ({limit} токенов). Видимого текста нет. Увеличьте лимит ответа.")
+        if metrics["stop_reason"] == "stop":
+            raise EmptyAnswer("Модель завершила ответ без видимого текста. Повторите запрос или выберите другую модель.")
+        raise EmptyAnswer("Ollama не вернула видимого текста и не указала известную причину остановки.")
     return True
 
 
@@ -205,7 +213,10 @@ async def complete(api, request, keep, job, start, before_retry, cancel):
             return
         metrics["continuations"] = attempt
         part = {"text": "", "metrics": {}}
-        await chat(api, {**payload, "messages": messages}, part, start)
+        try:
+            await chat(api, {**payload, "messages": messages}, part, start)
+        except EmptyAnswer as exc:
+            raise EmptyAnswer(f"Пустое продолжение · {exc}") from exc
         if cancel.is_set():
             return
         extra = part["metrics"]

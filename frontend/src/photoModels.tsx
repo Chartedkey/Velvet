@@ -3,7 +3,7 @@ import { ScanEye } from 'lucide-react';
 import { request } from './api';
 import { useRun, type Run } from './labTools';
 
-export type Capabilities = Record<string,{text:boolean;vision:boolean}>;
+export type Capabilities = Record<string,{text:boolean;vision:boolean;thinking?:boolean}>;
 export const capability = (info?:Capabilities[string]) => !info?'Возможности неизвестны':
   !info.text?'Без диалога':info.vision?'Текст и зрение':'Текст';
 

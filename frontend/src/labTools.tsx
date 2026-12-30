@@ -38,7 +38,13 @@ export function ProtectionSettings({ policy = standard, disabled, save }: {
   </div>;
 }
 
-export type Run = { status: string; phase: string; error?: string };
+export type Run = { preflight?:{free:number;required:number;seconds:number}; retry?: string; status: string; phase: string; error?: string };
+
+export function memoryWait(test:Run) {
+  const wait=test.preflight;
+  if(!wait) return 'Проверяем свободную видеопамять…';
+  return 'Свободно '+wait.free+' из необходимых '+wait.required+' МиБ VRAM. Повторяем проверку ещё до '+wait.seconds+' с…';
+}
 
 export function useRun<T extends Run>(refresh: () => void) {
   const [active, setActive] = useState('');
@@ -46,17 +52,25 @@ export function useRun<T extends Run>(refresh: () => void) {
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState<T>();
   const [error, setError] = useState('');
+  const retained = useRef('');
+  function forget() {
+    const url = retained.current;
+    retained.current = '';
+    if (url) void request(url, 'DELETE').catch(() => {});
+  }
+  useEffect(() => forget, []);
   const onComplete = useRef<((result: T) => void) | undefined>(undefined);
   function clear() {
     if (pending || active) return;
-    setError(''); setResult(undefined); onComplete.current = undefined;
+    forget(); setError(''); setResult(undefined); onComplete.current = undefined;
   }
   async function start(url: string, body: unknown, complete?: (result: T) => void) {
     onComplete.current = complete;
-    setPending(true); setCancelling(false); setError(''); setResult(undefined);
+    setPending(true); setCancelling(false); setError('');
+    if (!retained.current) setResult(undefined);
     try {
       const job = await request<{ id: string }>(url, 'POST', body);
-      setActive(job.id); refresh();
+      forget(); setResult(undefined); setActive(job.id); refresh();
     } catch (e) { onComplete.current = undefined; setError((e as Error).message); } finally { setPending(false); }
   }
   async function cancel() {
@@ -104,7 +118,8 @@ export function useRun<T extends Run>(refresh: () => void) {
       onComplete.current = undefined;
       if (test.status === 'completed') complete?.(test);
       if (test.error) setError(test.error);
-      void request(url, 'DELETE').catch(() => {});
+      if (test.retry === active && test.status === 'failed') retained.current = url;
+      else void request(url, 'DELETE').catch(() => {});
     }
     stream.onmessage = event => accept(JSON.parse(event.data));
     stream.onerror = () => void check();
@@ -114,7 +129,8 @@ export function useRun<T extends Run>(refresh: () => void) {
   return { active, pending, cancelling, busy: pending || !!active, start, cancel, result, error, clear };
 }
 
-export function ModelSelect({ value, set, disabled, selected }: {
+export function ModelSelect({ value, set, disabled, selected, maxModelMiB }: {
+  maxModelMiB?: number;
   value: string; set: (value: string) => void; disabled: boolean; selected?: string | null;
 }) {
   const [models, setModels] = useState<{name: string; bytes?: number | null}[]>(value ? [{name: value}] : []);
@@ -140,7 +156,8 @@ export function ModelSelect({ value, set, disabled, selected }: {
     <div className="lab-picker"><label>Локальная модель Ollama<select disabled={disabled || loading || !models.length} value={value}
       onChange={e => { setIssue(''); set(e.target.value); }}><option value="">Выберите модель</option>
       {models.map(({name, bytes}) => <option key={name} value={name} disabled={bytes === 0 || bytes === null}>
-        {name}{bytes === null || bytes === 0 ? ' · размер неизвестен' : ''}
+        {name}{!bytes ? ' · размер неизвестен' :
+          maxModelMiB!==undefined?(Math.ceil(bytes/1048576)<=maxModelMiB?' · по оценке помещается':' · мало VRAM'):''}
       </option>)}</select></label>
       <button className="button subtle small" type="button" disabled={disabled || loading}
         onClick={() => void load()}><RefreshCw size={14}/>{loading ? 'Поиск…' : 'Обновить список'}</button>

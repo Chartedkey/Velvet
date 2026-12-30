@@ -1,17 +1,21 @@
 import { useState } from 'react';
 import { Eye } from 'lucide-react';
 import type { Run } from './labTools';
-import { chain, type Route } from './photoRoutes';
+import { chain, type Stage, type Route } from './photoRoutes';
 
 export const stages:Record<string,string>={vision:'Визуальный анализ',interpret:'Осмысление',reply:'Ответ',direct:'Прямой ответ'};
-type Step={stage:string;warm:boolean;total_ms:number;ttft_ms:number;load_ms:number;switch_ms?:number;release_ms?:number;peak_vram:number;peak_ram:number;limited?:boolean};
+type Step={stage:Stage;num_ctx?:number;num_predict?:number;think?:boolean;memory_rechecks?:number;reused?:boolean;warm:boolean;total_ms:number;ttft_ms:number;load_ms:number;switch_ms?:number;release_ms?:number;peak_vram:number;peak_ram:number;limited?:boolean};
 type Answer={route:number;text:string;positive?:string;steps:Step[];observation:string;summary:string;total_ms:number};
-export type Series=Run & {answers?:Answer[];shared_metrics?:Step;index?:number;count?:number;stage?:string;blind?:boolean};
+export type Series=Run & {answers?:Answer[];shared_metrics?:Step;index?:number;count?:number;stage?:Stage;blind?:boolean;route?:number;model?:string;
+  progress?:{route:number;stage:Stage;text:string;metrics:Step}[]};
 const sec=(value:number)=>(value/1000).toLocaleString('ru-RU',{maximumFractionDigits:2})+' с';
 const gib=(value:number)=>(value/1024).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ГиБ';
 
 function Metrics({step:m}:{step:Step}) {
   return <div className="photo-stats"><strong>{stages[m.stage]} · {sec(m.total_ms)}</strong>
+    {m.reused&&<small>Взято из предыдущей попытки вместе с её замерами</small>}
+    {m.num_ctx&&<small>Контекст {m.num_ctx} · лимит {m.num_predict} · размышление {m.think==null?'авто':m.think?'вкл.':'выкл.'}</small>}
+    {!!m.memory_rechecks&&<small>Повторные замеры VRAM · {m.memory_rechecks}</small>}
     <small>{m.warm?'Уже в памяти':'Загрузка '+sec(m.load_ms)} · Первый токен {sec(m.ttft_ms)}
       {m.release_ms!=null && ' · Выгрузка '+sec(m.release_ms)}</small>
     {m.switch_ms!=null&&<small>Смена модели с выгрузкой и загрузкой · {sec(m.switch_ms)}</small>}
@@ -55,6 +59,7 @@ export function PhotoAnswers({result,routes,repeat}:{result:Series;routes:Route[
             {answer.observation&&!result.shared_metrics&&<details><summary>Что увидела нейросеть</summary><p>{answer.observation}</p></details>}
             {answer.summary&&<details><summary>Сводка ситуации</summary><p>{answer.summary}</p></details>}
             <details><summary>{result.shared_metrics?'После описания':'Весь цикл'} · {sec(answer.total_ms)}</summary>
+              {steps.some(s=>s.reused)&&<small>Сумма успешных этапов за все попытки. Паузы и неудачные запросы исключены.</small>}
               <small>До первого токена ответа {sec(first)}. Пики памяти по всей системе.</small>
               {steps.map(m=><Metrics key={m.stage} step={m}/>)}
             </details>

@@ -11,6 +11,7 @@ from .ai_lab.comfy import ImageTest
 from .ai_lab.performance import Benchmark, image_report, measurement, reason
 from .ai_lab.ollama import MemoryLimit
 from .ai_lab.resource import ResourceManager
+from .ai_lab.reactions import Session
 from .engines import EngineError
 from .db import get, put
 from .providers import PROFILES, MockProvider
@@ -46,8 +47,8 @@ class Jobs:
             raise EngineError("Тест доступен в установленном Velvet для Windows.")
         if self.resources.state == "blocked":
             raise EngineError("Проверьте освобождение памяти в разделе «Обзор».")
-        if ((isinstance(body, (Benchmark, Comparison)) and self.cancels)
-                or any(self.tests[k]["kind"] in ("benchmark", "comparison") for k in self.cancels)):
+        if ((isinstance(body, (Benchmark, Comparison, Session)) and self.cancels)
+                or any(self.tests[k]["kind"] in ("benchmark", "comparison", "reaction") for k in self.cancels)):
             raise EngineError("Для серии нужна свободная очередь. Дождитесь окончания теста.")
         if len(self.cancels) >= 4:
             raise EngineError("Очередь заполнена. Дождитесь завершения теста.")
@@ -56,7 +57,7 @@ class Jobs:
                 del self.tests[key]
         key = uuid4().hex
         kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", Benchmark: "benchmark",
-                 Comparison: "comparison"}
+                 Comparison: "comparison", Session: "reaction"}
         job = self.tests[key] = {
             "id": key, "kind": kinds.get(type(body), "text"),
             "status": "queued", "phase": "queued", "text": "",
@@ -104,6 +105,8 @@ class Jobs:
             if isinstance(body, (PhotoDraft, Draft)) and job["status"] != "completed":
                 for field in ("appearance", "draft", "proposal"):
                     job.pop(field, None)
+            if isinstance(body, Session) and job["status"] != "completed":
+                job.pop("answers", None)
             if isinstance(body, Draft):
                 job["text"] = ""
             job["phase"] = job["status"]

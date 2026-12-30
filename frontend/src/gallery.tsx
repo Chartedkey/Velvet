@@ -1,3 +1,4 @@
+import { DiscussPhoto } from './reactions';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Check, Columns2, Download, FolderInput, Heart, Images, Maximize2, Minimize2, RefreshCw, Shuffle, Trash2, X } from 'lucide-react';
 import { API, request, type Character } from './api';
@@ -50,6 +51,12 @@ function Parameters({frame, restore, edit, busy}: {
     <strong>{frame.model || 'Модель неизвестна'}</strong>
     <small>{date(frame).toLocaleString('ru-RU')}</small>
     {error && <p role="alert">{error}</p>}
+    {recipe!==undefined && <DiscussPhoto disabled={busy} source={{
+      frame:frame.id,scene:recipe?.scene,positive:recipe?.params.positive,negative:recipe?.params.negative,
+      apply:recipe&&!recipe.manual?positive=>restore({
+        recipe:{...recipe,params:{...recipe.params,positive}},characters:frame.characters||[],variation:false,
+      }):undefined,
+    }}/>}
     {recipe===null && <p className="muted">У этого PNG нет сохранённых параметров для повтора.</p>}
     {recipe && p && <>
       <small>{recipe.manual?'Обработка лица':p.width+' × '+p.height} · Seed {p.seed} · {recipe.memory==='gpu'?'Только GPU':'Разрешена RAM'}</small>

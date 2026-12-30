@@ -11,6 +11,7 @@ from ..engines import EngineError
 from ..support import record
 from . import comfy, ollama
 from .appearance import PhotoDraft
+from .reactions import PhotoTurn, Session
 from .assistant import Draft
 from .guard import SafetyStop, trace, validate_sample
 from .ollama import number
@@ -172,8 +173,9 @@ class ResourceManager:
         if info.get("remote_host") or info.get("remote_model"):
             raise EngineError("Для теста доступны только локальные модели.")
         caps = info.get("capabilities")
-        if isinstance(body, PhotoDraft) and (not isinstance(caps, list) or "vision" not in caps):
-            raise EngineError("Ollama не подтвердила поддержку изображений (vision). Выберите другую локальную модель или опишите внешность вручную.")
+        if (isinstance(body, PhotoDraft) or isinstance(body, PhotoTurn) and body.image) and (
+                not isinstance(caps, list) or "vision" not in caps):
+            raise EngineError("Ollama не подтвердила поддержку изображений (vision). Выберите другую локальную модель.")
         if isinstance(caps, list) and "completion" not in caps:
             raise EngineError("Выберите текстовую модель с поддержкой диалога.")
         if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
@@ -198,6 +200,7 @@ class ResourceManager:
         return model
 
     async def generate(self, api, body, job, cancel, model=None):
+        self.state = "running"
         digest, size = model or await self.resolve_model(api, body, job)
         name, metrics = body.model, job["metrics"]
         requested = (name, digest, body.options.num_ctx)
@@ -210,7 +213,7 @@ class ResourceManager:
             raise EngineError("В Ollama уже загружена сторонняя модель. Завершите её работу перед тестом.")
         # Preliminary headroom for weights, context and scratch. Verify actual placement before sending text.
         needed = 0 if rows else (size + MIB - 1) // MIB + 512 + body.options.num_ctx // 8
-        if isinstance(body, PhotoDraft):
+        if isinstance(body, PhotoDraft) or isinstance(body, PhotoTurn) and body.image:
             needed += 512  # Additional headroom for the image projector and visual tokens.
         metrics["warm"] = bool(rows)
         metrics["estimated_mib"] = needed
@@ -232,12 +235,13 @@ class ResourceManager:
         self.resident = requested
         record(self.storage, "resources", "load")
         start = time.monotonic()
-        result = await ollama.call(api, "/api/generate", {
-            "model": name, "stream": False, "keep_alive": 120,
-            "options": {"num_ctx": body.options.num_ctx},
-        })
-        if result.get("done") is not True:
-            raise ValueError
+        if not (isinstance(body, PhotoTurn) and rows):
+            result = await ollama.call(api, "/api/generate", {
+                "model": name, "stream": False, "keep_alive": 120,
+                "options": {"num_ctx": body.options.num_ctx},
+            })
+            if result.get("done") is not True:
+                raise ValueError
         metrics["load_ms"] = round((time.monotonic() - start) * 1000)
         rows = await ollama.loaded(api)
         row = next((r for r in rows if r["digest"] == digest), {})
@@ -249,8 +253,10 @@ class ResourceManager:
         await self.require_owner()
         if cancel.is_set():
             return
+        if isinstance(body, PhotoTurn):
+            job["ready"] = time.monotonic()
         job["phase"] = "generating"
-        keep = 0 if job.get("comparison") else self.engines.preferences.keep_alive
+        keep = (120 if job.get("reuse") else 0) if job.get("comparison") else self.engines.preferences.keep_alive
 
         async def before_retry():
             await self.require_owner()
@@ -269,12 +275,43 @@ class ResourceManager:
         await self.sample(metrics)
         if not keep:
             job["phase"] = "releasing"
+            release_start = time.monotonic()
             await self.release(api)
+            if isinstance(body, PhotoTurn):
+                job["release_start"] = release_start
+                metrics["release_ms"] = round((time.monotonic() - release_start) * 1000)
 
         if isinstance(body, (PhotoDraft, Draft)) and not cancel.is_set():
             for key in ("appearance", "draft", "proposal"):
                 if key in private:
                     job[key] = private[key]
+
+    async def infer(self, api, job, body, cancel, model):
+        task = asyncio.create_task(self.generate(api, body, job, cancel, model))
+        watch = asyncio.create_task(self.watch(job["metrics"]))
+        stop = asyncio.create_task(cancel.wait())
+        tasks = (task, watch, stop)
+        completed = False
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED, timeout=INFERENCE_TIMEOUT)
+            if not done:
+                raise TimeoutError
+            if watch in done:
+                watch.result()
+            # A pending preload may finish after a disconnected request. Wait for
+            # its acknowledgement before querying /api/ps and releasing the model.
+            if stop in done and job["phase"] == "loading":
+                await asyncio.wait_for(task, RELEASE_TIMEOUT)
+            if task in done:
+                task.result()
+                completed = not cancel.is_set()
+        finally:
+            for item in tasks:
+                item.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if not completed and self.resident and self.state != "blocked":
+                job["phase"] = "releasing"
+                await self.release(api)
 
     async def execute(self, job, body, cancel):
         """FIFO lock. Cancellation closes only this stream and waits for verified cleanup."""
@@ -316,31 +353,16 @@ class ResourceManager:
                         model = await self.prepare_prompt(api, body, job, cancel)
                         if cancel.is_set():
                             return
-                    task = asyncio.create_task(self.generate(api, body, job, cancel, model))
-                    watch = asyncio.create_task(self.watch(job["metrics"]))
-                    stop = asyncio.create_task(cancel.wait())
-                    tasks = (task, watch, stop)
-                    completed = False
-                    try:
-                        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED, timeout=INFERENCE_TIMEOUT)
-                        if not done:
-                            raise TimeoutError
-                        if watch in done:
-                            watch.result()
-                        # A pending preload may finish after a disconnected request. Wait for
-                        # its acknowledgement before querying /api/ps and releasing the model.
-                        if stop in done and job["phase"] == "loading":
-                            await asyncio.wait_for(task, RELEASE_TIMEOUT)
-                        if task in done:
-                            task.result()
-                            completed = not cancel.is_set()
-                    finally:
-                        for item in tasks:
-                            item.cancel()
-                        await asyncio.gather(*tasks, return_exceptions=True)
-                        if not completed and self.resident and self.state != "blocked":
-                            job["phase"] = "releasing"
-                            await self.release(api)
+                    if isinstance(body, Session):
+                        try:
+                            if self.resident:
+                                await self.release(api)
+                            await body.run(self, api, job, cancel)
+                        finally:
+                            if self.resident and self.state != "blocked":
+                                await self.release(api)
+                    else:
+                        await self.infer(api, job, body, cancel, model)
         except (TimeoutError, httpx.TimeoutException) as error:
             self.blocked()
             raise EngineError("Истекло время ожидания. Проверьте состояние движка и памяти.") from error

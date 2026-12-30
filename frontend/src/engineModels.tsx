@@ -1,3 +1,4 @@
+import { capability, useCapabilities, VisionCheck } from './photoModels';
 import { useState } from 'react';
 
 export interface Preferences {
@@ -46,6 +47,7 @@ function FileGroup({ group }: { group: Group }) {
 export function ModelList({ catalog, selected, disabled, select }: {
   catalog: Catalog; selected: string | null; disabled: boolean; select: (name: string | null) => void;
 }) {
+  const caps=useCapabilities('models' in catalog?catalog.models:undefined);
   if ('groups' in catalog) return <div className="model-catalog">
     <h4>Библиотека ComfyUI</h4>
     <p className="fine muted">{catalog.root}</p>
@@ -63,11 +65,13 @@ export function ModelList({ catalog, selected, disabled, select }: {
       {catalog.models.map(model => <li key={model.name}>
         <label className="check"><input type="radio" name="test-model" checked={selected === model.name}
           disabled={disabled} onChange={() => select(model.name)} />{model.name}</label>
-        <span className="muted">{size(model.bytes)} · {model.quantization || 'Квантование неизвестно'}</span>
+        <span className="muted">{size(model.bytes)} · {model.quantization || 'Квантование неизвестно'} · {capability(caps[model.name])}</span>
         <span>{model.loaded === null ? 'Статус неизвестен' : model.loaded ? 'В памяти' : 'На диске'}</span>
       </li>)}
     </ul>
     <p className="muted fine">Выбор доступен в разделе «Тестирование ИИ». Чат с персонажем работает в деморежиме.</p>
+    {selected && !missing && caps[selected]?.vision && caps[selected]?.text &&
+      <VisionCheck key={selected} model={selected} disabled={disabled}/>}
     {selected && <button className="button subtle small" disabled={disabled} onClick={() => select(null)}>Сбросить выбор</button>}
   </div>;
 }

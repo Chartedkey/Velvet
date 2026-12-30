@@ -1,3 +1,4 @@
+import { DiscussPhoto } from './reactions';
 import { useEffect, useRef, useState } from 'react';
 import { Bookmark, Download, FileUp, Images, Library, Plus, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
@@ -326,6 +327,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   const preset = { ...profile.defaults, ...data.models[modelId]?.defaults };
   const size = {width: Number(params.width), height: Number(params.height)};
   const queuePosition = studio ? studio.queue.findIndex(job => job.id === active) + 1 : 0;
+  const sameDiscussion=!!usedPrompt?.scene && usedPrompt.scene===helper.scene && helper.mode!=='original';
   const showFields = !simple || helper.mode === 'original' || helper.applied || !!prompt;
   const memoryLabel = (value: string) => value === 'gpu' ? 'Только GPU' : value === 'balanced' ? 'GPU и RAM' : 'Экономия VRAM с RAM';
   return <div className="image-lab">
@@ -504,6 +506,18 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
             onClick={() => void repeat()}>Обработать лицо на этом кадре</button>}
           {result && !active && <small>Seed {usedSeed} · {((result.metrics.total_ms || 0) / 1000).toFixed(1)} с · Пики по системе
             VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
+          {studio && resultUrl && !active && result && <DiscussPhoto disabled={disabled||blocked} source={{
+            frame:result.id,preferred:helper.model||selectedText,scene:usedPrompt?.scene,positive:usedPrompt?.positive,
+            negative:usedPrompt?.negative,history:sameDiscussion?helper.dialog.history:undefined,
+            append:sameDiscussion?helper.dialog.appendPhoto:undefined,
+            apply:manual?undefined:positive=>{
+              setPrompt(positive);setLinked({scene:usedPrompt?.scene,original:usedPrompt?.original});
+              if(sameDiscussion) {
+                helper.remember({positive,negative});helper.setApplied(true);
+              } else {helper.setMode('original');helper.setApplied(false);}
+              setNote('Исправленный промт перенесён. Проверьте поля и запустите генерацию, когда будете готовы.');
+            },
+          }}/>}
           {studio && last && resultUrl && !active && <>
             <button type="button" className="button subtle" disabled={disabled || blocked}
               onClick={() => void image.start(output, saveRecipe ? {...last.body,

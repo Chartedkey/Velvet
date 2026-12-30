@@ -1406,6 +1406,16 @@ test('studio uses local models without an active chat and preserves the exact re
   expect(posts[0]).toMatchObject({allow_ram:false,params:{width:1216,height:832,positive:'riverside walk',steps:22}});
   expect(posts[0]).toMatchObject({gallery:{characters:['Персонаж из библиотеки'],scene:'Прогулка по набережной'}});
   expect(Number.isInteger(posts[0].params.seed)).toBeTruthy();
+  const photoReview=await photoFixture(page);
+  await button('Обсудить изображение').click();
+  const discuss=page.getByRole('dialog',{name:'Обсудить изображение'});
+  await discuss.getByRole('button',{name:'Отправить изображение'}).click();
+  await expect(discuss.getByLabel('Предложенный промт')).toHaveValue('soft light by the river');
+  expect(photoReview.calls[0]).toMatchObject({frame:'s1',scene:'Прогулка по набережной',positive:'riverside walk',mode:'review'});
+  await discuss.getByRole('button',{name:'Применить в Студии'}).click();
+  await expect(studio.getByLabel('Промт · теги')).toHaveValue('soft light by the river');
+  await expect(studio.getByRole('log',{name:'Реплики о сцене'})).toContainText('Добавим мягкий свет.');
+  expect(posts).toHaveLength(1);
   await button('Расширенный').click();
   await expect(studio.getByText('Добавить референс',{exact:true})).toBeVisible();
   await button('Портрет из анкеты').click();
@@ -1511,6 +1521,13 @@ test('local gallery filters, compares, imports and restores a frame without auto
   await page.route('**/api/v1/lab/appearances',route=>route.fulfill({json:{items:[{id:'one',name:'Алиса',appearance:'',portrait:'1'}]}}));
   await page.route('**/api/v1/lab/appearances/one/portrait?*',route=>route.fulfill({path:'public/portrait.webp'}));
   await cards.first().getByRole('button',{name:/Открыть/}).click();
+  const review=await photoFixture(page);
+  await button('Обсудить изображение').click();
+  const photoDialog=page.getByRole('dialog',{name:'Обсудить изображение'});
+  await photoDialog.getByRole('button',{name:'Отправить изображение'}).click();
+  await expect(photoDialog.getByLabel('Предложенный промт')).toBeVisible();
+  expect(review.calls[0]).toMatchObject({frame:'a',mode:'review',positive:params.positive,scene:'Кофе у окна',previous:[]});
+  await photoDialog.getByRole('button',{name:'Закрыть обсуждение'}).click();
   const savePortrait=button('Сделать основным портретом · Алиса');
   page.once('dialog',d=>d.dismiss());
   await savePortrait.click();
@@ -1618,4 +1635,105 @@ test('portrait and changeable outfits persist independently of the avatar', asyn
   await expect(portrait).toHaveValue(selected);
   await expect(avatar).toHaveValue(first);
   await expect(page.getByLabel('Одежда и аксессуары')).toHaveValue('Бежевый тренч');
+});
+
+async function photoFixture(page:Page) {
+  const vision='iris:9b',second='amber:12b',text='prose:12b';
+  const calls:{mode:string;routes:{vision:string;reply?:string;interpret?:string}[];previous:unknown[];shared:boolean;message:string}[]=[];
+  let items:unknown[]=[];
+  await page.route('**/api/v1/engines/ollama/models',r=>r.fulfill({json:{catalog:{
+    models:[vision,second,text].map(name=>({name,bytes:1024})),
+  }}}));
+  await page.route('**/api/v1/lab/photo-models',r=>r.fulfill({json:{
+    [vision]:{text:true,vision:true},[second]:{text:true,vision:true},[text]:{text:true,vision:false},
+  }}));
+  await page.route('**/api/v1/lab/photo-presets*',r=>{
+    if(r.request().method()==='PUT')items=[r.request().postDataJSON()];
+    if(r.request().method()==='DELETE')items=[];
+    return r.fulfill({json:{items}});
+  });
+  await page.route('**/api/v1/lab/reactions',r=>{
+    calls.push(r.request().postDataJSON());
+    return r.fulfill({json:{id:'photo'+calls.length}});
+  });
+  await page.route('**/api/v1/lab/jobs/photo*',r=>r.fulfill({json:{deleted:true}}));
+  await page.route('**/api/v1/lab/jobs/photo*/events',r=>{
+    const input=calls[calls.length-1];
+    const answers=input.routes.map((route,i)=>({
+      route:i,text:input.mode==='review'?'Добавим мягкий свет.':i?'Тёплый вечер в кафе. Как прошла встреча?':'Уютное место. Что читаешь?',
+      positive:'soft light by the river',total_ms:2400,observation:route.reply?'Человек в кафе.':'',
+      steps:[{stage:'direct',total_ms:2400,ttft_ms:750,load_ms:450,peak_vram:7400,peak_ram:21500}],
+      passed:true,expected:'blue red',
+    })).reverse();
+    return r.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify({...{status:'completed',phase:'completed'},
+      answers,blind:input.mode==='compare'})+'\n\n'});
+  });
+  return {calls,vision,second,text,getPresets:()=>items};
+}
+
+test('photo session checks vision, compares complete routes blind and continues privately',async({page})=>{
+  const errors:string[]=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const {calls,vision,second,text,getPresets}=await photoFixture(page);
+  await page.route('**/api/v1/lab',r=>r.fulfill({json:{
+    enabled:true,preferences:{selection:vision},state:'idle',owned:{},gpu:{source:'nvml',total:12288,free:10800},queue:[],
+  }}));
+  await reset(page);
+  await nav(page,'Тестирование ИИ');
+  await page.getByRole('button',{name:'Реакции на фото'}).click();
+  await page.getByRole('button',{name:'Выбрать фото и обсудить'}).click();
+  const box=page.getByRole('dialog',{name:'Обсудить изображение'});
+  const button=(name:string)=>box.getByRole('button',{name,exact:true});
+  await expect(box.getByLabel('Модель со зрением')).toHaveValue(vision);
+  await box.getByText('Тест модели зрения').click();
+  await button('Проверить зрение').click();
+  await expect(box.getByText('Оба цвета распознаны')).toBeVisible();
+  expect(calls[0]).not.toHaveProperty('data');
+  await box.getByLabel('Фотография с компьютера').setInputFiles('public/portrait.webp');
+  await expect(button('Отправить изображение')).toBeDisabled();
+  await box.getByLabel('У меня есть право').check();
+  await button('Сравнить реакции').click();
+  await expect(box.getByLabel('Модель со зрением').last()).toHaveValue(second);
+  await box.getByText('Дополнительный контекст · необязательно',{exact:true}).click();
+  await box.getByLabel('Роль собеседника').fill('Друг из книжного клуба');
+  await box.getByText('Дополнительный контекст · необязательно',{exact:true}).click();
+  await box.getByLabel('Общее сообщение').fill('Как тебе это кафе?');
+  await page.setViewportSize({width:1440,height:1340});
+  await box.evaluate(el=>{el.scrollTop=0;});
+  await box.screenshot({path:'../docs/screenshots/photo-reactions.png',animations:'disabled'});
+  await button('Начать сравнение').click();
+  await expect(button('Показать модели')).toBeVisible();
+  expect(calls[1]).toMatchObject({mode:'compare',blind:true,shared:false,context:{role:'Друг из книжного клуба'},
+    routes:[{vision},{vision:second}],previous:[]});
+  expect(await box.locator('.photo-results').innerText()).not.toContain(vision);
+  await box.getByText('Оценки и заметки').first().click();
+  await box.getByLabel('Естественность').first().selectOption('5');
+  await box.getByLabel('Моя заметка').first().fill('Хороший ответ');
+  await button('Выбрать ответ 1').click();
+  await expect(box.locator('.photo-results')).toContainText(second);
+  await button('Продолжить с этой связкой').first().click();
+  await box.getByLabel('Ваше сообщение').fill('Мне понравился интерьер');
+  await button('Продолжить обсуждение').click();
+  await expect(button('Повторить ответ')).toBeVisible();
+  expect(calls[2]).toMatchObject({routes:[{vision:second}],previous:[{message:'Как тебе это кафе?',reply:'Тёплый вечер в кафе. Как прошла встреча?'}]});
+  await button('Сравнить реакции').click();
+  await box.getByLabel('Режим обработки фото').first().selectOption('3');
+  await box.getByLabel('Осмысление ситуации').selectOption(vision);
+  await box.getByLabel('Формирование ответа').first().selectOption(text);
+  await box.getByLabel('Режим обработки фото').last().selectOption('2');
+  await box.getByLabel('Визуальный анализ').last().selectOption(second);
+  await box.getByLabel('Одно описание для всех').check();
+  await box.getByText(/Конфигурации и сценарии/).click();
+  await box.getByLabel('Название конфигурации').fill('Кафе');
+  await button('Сохранить конфигурацию').click();
+  await expect(box.getByText('Конфигурация сохранена.')).toBeVisible();
+  expect(getPresets()[0]).not.toHaveProperty('context');
+  expect(getPresets()[0]).not.toHaveProperty('data');
+  await button('Начать сравнение').click();
+  await expect(button('Показать модели')).toBeVisible();
+  expect(calls[3]).toMatchObject({shared:true,routes:[{vision:second,interpret:vision,reply:text},{vision:second,reply:vision}]});
+  await page.setViewportSize({width:390,height:844});
+  expect(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+  await button('Закрыть обсуждение').click();
+  expect(errors).toEqual([]);
 });

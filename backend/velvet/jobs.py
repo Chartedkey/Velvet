@@ -41,6 +41,11 @@ class Jobs:
         self.tests = {}
         self.cancels = {}
         self.test_tasks = {}
+        self.photo_retries = {}
+
+    def forget_test(self, key):
+        self.tests.pop(key, None)
+        self.photo_retries.pop(key, None)
 
     def submit_test(self, body, *, studio=False):
         if not self.resources:
@@ -52,9 +57,12 @@ class Jobs:
             raise EngineError("Для серии нужна свободная очередь. Дождитесь окончания теста.")
         if len(self.cancels) >= 4:
             raise EngineError("Очередь заполнена. Дождитесь завершения теста.")
+        if isinstance(body, Session) and body.retry:
+            body.resume(self.photo_retries.get(body.retry))
+            self.forget_test(body.retry)
         for key in list(self.tests):
             if key not in self.cancels and len(self.tests) >= 12:
-                del self.tests[key]
+                self.forget_test(key)
         key = uuid4().hex
         kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", Benchmark: "benchmark",
                  Comparison: "comparison", Session: "reaction"}
@@ -107,6 +115,9 @@ class Jobs:
                     job.pop(field, None)
             if isinstance(body, Session) and job["status"] != "completed":
                 job.pop("answers", None)
+                if job["status"] == "failed" and body._checkpoint and job.get("stage"):
+                    self.photo_retries[job["id"]] = body._checkpoint
+                    job["retry"] = job["id"]
             if isinstance(body, Draft):
                 job["text"] = ""
             job["phase"] = job["status"]

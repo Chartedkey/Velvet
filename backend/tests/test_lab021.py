@@ -113,7 +113,7 @@ def test_review_studio_frame(lab):
 def test_probe_and_metadata(lab, monkeypatch):
     lab.show = VISION
     caps = lab.client.post(LAB + "/photo-models", json={"names": [MODEL, OTHER]}).json()
-    assert caps == {MODEL: {"text": True, "vision": True}}
+    assert caps == {MODEL: {"text": True, "vision": True, "thinking": True}}
     assert not chats(lab)
     picture, expected = reactions.challenge()
     monkeypatch.setattr(reactions, "challenge", lambda: (picture, expected))

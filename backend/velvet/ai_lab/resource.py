@@ -19,7 +19,7 @@ from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE, Monitor
 
 SAMPLE_INTERVAL = 0.25
 RELEASE_TIMEOUT = 30
-COMFY_MEMORY_WAIT = 5
+COMFY_MEMORY_WAIT = 12
 INFERENCE_TIMEOUT = 600
 
 
@@ -27,9 +27,13 @@ def check_capacity(sample, needed=0, hint=None, reserve=VRAM_RESERVE):
     gpu = sample["gpu"]
     validate_sample(sample)
     if gpu["free"] < needed + reserve:
-        raise SafetyStop("preflight" if needed else "vram_strict",
-                         f"Свободно {gpu['free']} МиБ VRAM. Оценка с резервом — {needed + reserve} МиБ. "
-                         + (hint or "Уменьшите контекст или освободите видеопамять."))
+        raise SafetyStop(
+            "preflight" if needed else "vram_strict",
+            f"Свободно {gpu['free']} МиБ VRAM. Оценка с резервом — {needed + reserve} МиБ. "
+            f"Не хватает {needed + reserve - gpu['free']} МиБ. "
+            + (hint or "Уменьшите контекст или освободите видеопамять."),
+            free_mib=gpu["free"],
+        )
 
 
 def installed(name):
@@ -180,7 +184,12 @@ class ResourceManager:
             raise EngineError("Выберите текстовую модель с поддержкой диалога.")
         if body.think is not None and isinstance(caps, list) and "thinking" not in caps:
             raise EngineError("Эта модель не поддерживает выбор размышления. Используйте «Авто».")
-        if (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison")) and isinstance(caps, list) and "thinking" in caps:
+        if isinstance(body, PhotoTurn):
+            if body.thinking != "auto" and isinstance(caps, list) and "thinking" in caps:
+                body.think = body.thinking == "on"
+            elif body.thinking == "on":
+                raise EngineError("Модель не подтвердила поддержку размышления. Выберите «Авто».")
+        elif (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
         return digest, size
 
@@ -220,14 +229,31 @@ class ResourceManager:
         # VRAM counters can lag behind process exit. Never lower the reserve.
         deadline = time.monotonic() + COMFY_MEMORY_WAIT
         hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, (Draft, PhotoDraft)) else None
+        if isinstance(body, PhotoTurn):
+            hint = "Освободите VRAM или выберите меньшую модель. Резерв сохранён."
+        retry_memory = not rows and isinstance(body, (PhotoTurn, Draft, PhotoDraft))
         while True:
             try:
                 await self.stable(needed, metrics, hint)
                 break
             except SafetyStop as error:
-                if not job.get("comfy_stopped") or error.reason != "preflight" or time.monotonic() >= deadline:
+                if not retry_memory or error.reason != "preflight":
                     raise
+                if time.monotonic() >= deadline:
+                    if isinstance(body, Draft) and error.free_mib is not None:
+                        overhead = needed - (size + MIB - 1) // MIB + VRAM_RESERVE
+                        job["max_model_mib"] = max(0, error.free_mib - overhead)
+                    raise
+                self.current.update(phase="waiting_vram", preflight={
+                    "free": error.free_mib, "required": needed + VRAM_RESERVE,
+                    "seconds": max(1, round(deadline - time.monotonic())),
+                })
+                metrics["memory_rechecks"] = metrics.get("memory_rechecks", 0) + 1
                 await asyncio.sleep(SAMPLE_INTERVAL)
+        if retry_memory:
+            self.current.pop("preflight", None)
+        if isinstance(body, PhotoTurn):
+            self.current["phase"] = "reaction"
         await self.require_owner()
         if cancel.is_set():
             return

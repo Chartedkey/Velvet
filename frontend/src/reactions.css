@@ -29,3 +29,11 @@
   .photo-dialog h2 {font-size:1rem;}
   .photo-dialog aside img,.photo-empty {height:24dvh;}
 }
+.photo-tune {margin-top:5px;font-size:.81rem;}
+.photo-tune[open] {background:var(--surface);padding:10px 12px;border-radius:10px;}
+.photo-tune>*+* {margin-top:8px;}
+.photo-limits {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+.photo-dialog .photo-progress {display:grid;gap:8px;}
+.photo-progress details {padding:10px 12px;border-left:3px solid var(--accent);background:#271d30;border-radius:6px;}
+.photo-progress p {max-height:24dvh;overflow:auto;}
+.photo-dialog .lab-alert strong,.photo-dialog .lab-alert small {display:block;margin-bottom:6px;}

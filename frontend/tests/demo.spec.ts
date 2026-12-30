@@ -1053,6 +1053,8 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
     {status:'cancelled'},
     {proposal:{reply:'Добавим свет.',scene:first}},
     {proposal:{reply:'Золотые отблески.',scene:second}},
+    {status:'failed',phase:'failed',reason:'preflight',comfy_stopped:true,max_model_mib:7464,error:'Не хватает 434 МиБ.'},
+    {proposal:{reply:'Свет смягчён.',scene:second}},
   ];
   type Body = {scene:string; discussion?:{message:string; previous:unknown[]}};
   const calls: Body[] = [];
@@ -1188,6 +1190,15 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   await expect(proposal).toHaveValue(first);
   expect(records).toHaveLength(0);
   expect(generations).toBe(0);
+  await question.fill('Сделай свет мягче');
+  await button('Отправить').click();
+  await expect(area.getByText(/Уточнение сохранено в поле/)).toBeVisible();
+  await expect(picker.locator('option:checked')).toContainText('по оценке помещается');
+  await expect(question).toHaveValue('Сделай свет мягче');
+  await question.press('Control+Enter');
+  await expect(panel.getByText('Свет смягчён.')).toBeVisible();
+  await expect(question).toHaveValue('');
+  await expect(area.getByText(/Уточнение сохранено в поле/)).toHaveCount(0);
 });
 
 test('co-creation from a first message, optional card, cast, undo, private project and final prompt', async ({page})=>{
@@ -1645,7 +1656,7 @@ async function photoFixture(page:Page) {
     models:[vision,second,text].map(name=>({name,bytes:1024})),
   }}}));
   await page.route('**/api/v1/lab/photo-models',r=>r.fulfill({json:{
-    [vision]:{text:true,vision:true},[second]:{text:true,vision:true},[text]:{text:true,vision:false},
+    [vision]:{text:true,vision:true,thinking:true},[second]:{text:true,vision:true},[text]:{text:true,vision:false},
   }}));
   await page.route('**/api/v1/lab/photo-presets*',r=>{
     if(r.request().method()==='PUT')items=[r.request().postDataJSON()];
@@ -1736,4 +1747,54 @@ test('photo session checks vision, compares complete routes blind and continues 
   expect(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
   await button('Закрыть обсуждение').click();
   expect(errors).toEqual([]);
+});
+
+test('photo failure keeps analysis, allows editing the failed step and forgets stale errors',async({page})=>{
+  const {calls,vision,second}=await photoFixture(page);
+  await page.route('**/api/v1/lab',r=>r.fulfill({json:{
+    enabled:true,preferences:{selection:vision},state:'idle',owned:{},gpu:{source:'nvml',total:12288,free:10800},queue:[],
+  }}));
+  const retry='d'.repeat(32);
+  await page.route('**/api/v1/lab/jobs/photo1/events',r=>r.fulfill({contentType:'text/event-stream',
+    body:'data: '+JSON.stringify({status:'failed',phase:'failed',route:0,stage:'reply',retry,model:vision,
+      error:'Лимит ответа исчерпан (600 токенов). Видимого текста нет. Увеличьте лимит ответа.',
+      progress:[{route:0,stage:'vision',text:'Вечер, свет фонарей.'},{route:0,stage:'interpret',text:'Разговор в кафе.'}]
+    })+'\n\n'}));
+  await reset(page);
+  await nav(page,'Тестирование ИИ');
+  await page.getByRole('button',{name:'Реакции на фото'}).click();
+  await page.getByRole('button',{name:'Выбрать фото и обсудить'}).click();
+  const box=page.getByRole('dialog',{name:'Обсудить изображение'});
+  await box.getByLabel('Фотография с компьютера').setInputFiles('public/portrait.webp');
+  await box.getByLabel('У меня есть право').check();
+  await box.getByLabel('Режим обработки фото').selectOption('3');
+  await box.getByLabel('Ваше сообщение').fill('Что думаешь о свете?');
+  const submit=box.getByRole('button',{name:'Отправить изображение'});
+  const knobs=box.locator('.photo-tune').last();
+  await knobs.locator('summary').click();
+  await knobs.getByLabel('Контекст').fill('2048');
+  await knobs.getByLabel('Лимит ответа').fill('2048');
+  await expect(submit).toBeDisabled();
+  await knobs.getByLabel('Лимит ответа').fill('600');
+  await knobs.getByLabel('Размышление').selectOption('on');
+  await submit.click();
+  const alert=box.getByRole('alert');
+  await expect(alert).toContainText(vision);
+  await expect(alert).toContainText('Лимит ответа исчерпан');
+  await box.getByText('Визуальный анализ · готово').click();
+  await expect(box.getByText('Вечер, свет фонарей.')).toBeVisible();
+  await page.setViewportSize({width:1400,height:1900});
+  await box.evaluate(el=>{el.scrollTop=0;});
+  await box.screenshot({path:'../docs/screenshots/photo-retry.png',animations:'disabled'});
+  await box.getByLabel('Формирование ответа').selectOption(second);
+  await expect(alert).toHaveCount(0);
+  await expect(knobs.getByLabel('Размышление')).toHaveCount(0);
+  await knobs.getByLabel('Лимит ответа').fill('1024');
+  await page.setViewportSize({width:390,height:844});
+  expect(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+  await box.getByRole('button',{name:'Повторить этап · Ответ'}).click();
+  await expect(box.getByText('Уютное место. Что читаешь?')).toBeVisible();
+  expect(calls[0]).toMatchObject({routes:[{settings:{reply:{num_ctx:2048,num_predict:600,thinking:'on'}}}]});
+  expect(calls[1]).toMatchObject({retry,routes:[{vision,reply:second,settings:{reply:{num_predict:1024,thinking:'off'}}}],
+    message:'Что думаешь о свете?'});
 });

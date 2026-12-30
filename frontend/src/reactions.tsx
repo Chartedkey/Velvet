@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import { ImagePlus, MessageCircle, RefreshCw, Send, X } from 'lucide-react';
 import { API, request } from './api';
 import { readPhoto } from './faceDetail';
-import { useRun } from './labTools';
+import { memoryWait, useRun } from './labTools';
 import { inspect, type Capabilities } from './photoModels';
-import { canShare, chain, fields, presetUrl, RouteFields, SavedRoutes, type Context, type Preset, type Route } from './photoRoutes';
+import { canShare, routeKey, routeStages, stageKey, validSettings, fields, presetUrl, RouteFields, SavedRoutes, type Context, type Preset, type Route } from './photoRoutes';
 import { PhotoAnswers, stages, type Series } from './photoAnswers';
 import './reactions.css';
 
@@ -49,7 +49,8 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
   const [loading,setLoading]=useState(true);
   const [issue,setIssue]=useState('');
   const [version,setVersion]=useState(0);
-  const [sent,setSent]=useState({routes:[empty],message:''});
+  const [sent,setSent]=useState({routes:[empty],message:'',again:false,common:false});
+  const [edited,setEdited]=useState(false);
   const run=useRun<Series>(noop);
   const busy=run.busy||loading;
   const comparing=mode==='compare';
@@ -57,13 +58,25 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
   const log=helper?review:history;
   const valid=routes.every(r=>models.includes(r.vision)&&caps[r.vision]?.vision&&caps[r.vision]?.text&&
     [r.reply,r.interpret].every(m=>m===undefined||(models.includes(m)&&caps[m]?.text))) &&
-    new Set(routes.map(chain)).size===routes.length;
+    routes.every(r=>validSettings(r,caps,helper))&&
+    new Set(routes.map(r=>routeKey(r,helper))).size===routes.length;
   const common=comparing&&shared&&canShare(routes);
   const preview=source.frame?API+'/studio/images/'+source.frame:photo;
   const ready=valid&&preview&&(source.frame||consent);
   const last=run.result;
   const conversation=useRef<HTMLDivElement>(null);
-  const alert=issue||run.error;
+  const alert=issue||(edited&&last?.error===run.error?'':run.error);
+  const retry=last?.retry;
+  function clearFailure() {
+    if(run.error||retry)run.clear();
+  }
+  function editRoutes(next:Route[]) {
+    const preserve=retry&&sent.common===(comparing&&shared&&canShare(next))&&
+      next.length===sent.routes.length&&next.every((r,i)=>routeStages(r).join()===routeStages(sent.routes[i]).join())&&
+      last.progress?.every(({stage,route})=>stageKey(next[route],stage,helper)===stageKey(sent.routes[route],stage,helper));
+    if(!preserve)clearFailure();
+    setEdited(true);setRoutes(next);
+  }
   const bottom=useRef<HTMLDivElement>(null);
   const [loadKey,reload]=useState(0);
 
@@ -125,13 +138,13 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
     } catch {setIssue('Выберите PNG, JPEG или WebP до 8 МиБ и 16 Мп.');}
     finally {setLoading(false);}
   }
-  function submit(again=false) {
+  function submit(again=false,resume=false) {
     const question=again?log[log.length-1].message:message.trim()||(helper?'Сравни результат с задумкой. Что можно улучшить?':'Как тебе фотография?');
     const previous=again?log.slice(0,-1):log;
     const data=source.frame?{frame:source.frame}:{data:photo.split(',')[1]};
     const details=helper?{scene:source.scene,positive:revision||original,negative:source.negative}:{context};
-    setSent({routes,message:question}); setIssue('');
-    void run.start('/lab/reactions',{mode,routes,consent:true,blind:comparing&&blind,shared:common,
+    setSent({routes,message:question,again,common}); setIssue('');setEdited(false);
+    void run.start('/lab/reactions',{mode,routes,retry:resume?retry:undefined,consent:true,blind:comparing&&blind,shared:common,
       ...data,...details,message:question,previous:comparing?[]:previous.slice(-2).map(p=>({...p,reply:p.reply.slice(0,2400)}))},result=>{
       const answer=result.answers![0];
       setVersion(n=>n+1);
@@ -174,7 +187,26 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
         <div className="section-title"><strong>{comparing?'Сравнение на одном снимке':helper?'Разбор результата':'Собеседник'}</strong>
           <button type="button" className="text-button" disabled={busy} onClick={()=>reload(v=>v+1)}><RefreshCw size={14}/> Обновить модели</button></div>
         {loading&&<small>Проверяем файлы и возможности моделей…</small>}
-        {alert&&<div role="alert" className="lab-alert">{alert}</div>}
+        {alert&&<div role="alert" className="lab-alert">
+          {last?.status==='failed'&&activeStage&&!issue&&<>
+            <strong>{comparing?(last.blind?'Запуск '+last.index:'Вариант '+((last.route??0)+1))+' · ':''}{activeStage}</strong>
+            {last.blind?<details><summary>Раскрыть модель этого этапа</summary>{last.model}</details>:<small>{last.model}</small>}
+          </>}
+          {alert}
+        </div>}
+        {last?.progress&&last.progress.length>0&&<div className="photo-progress">
+          <strong>Завершено этапов · {last.progress.length}</strong>
+          {last.blind?<small>В слепом сравнении промежуточные результаты скрыты.</small>:
+            last.progress.map(p=><details key={p.route+p.stage}>
+              <summary>{comparing?'Вариант '+(p.route+1)+' · ':''}{stages[p.stage]} · готово</summary>
+              <p>{p.text}</p>
+            </details>)}
+        </div>}
+        {retry&&!run.busy&&<>
+          <small>Готовые этапы сохранятся при повторе. Изменение снимка, сообщения или уже выполненного этапа потребует нового запуска.</small>
+          <button type="button" className="button primary small" disabled={!ready||busy}
+            onClick={()=>submit(sent.again,true)}>Повторить этап · {activeStage}</button>
+        </>}
         <fieldset disabled={busy}>
           <SavedRoutes items={presets} set={setPresets} valid={valid}
             save={{title:'',routes,blind:comparing&&blind,shared:common,context:helper?undefined:context}}
@@ -182,17 +214,17 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
               change(item.routes.length>1?'compare':helper&&!item.context?'review':'reaction',item.routes);
               setShared(item.shared);setBlind(item.blind);if(item.context)setContext(item.context);
             }}/>
-          <RouteFields routes={routes} set={setRoutes} models={models} caps={caps} compare={comparing} disabled={busy}/>
+          <RouteFields routes={routes} set={editRoutes} review={helper} models={models} caps={caps} compare={comparing} disabled={busy}/>
           {comparing&&<>
             {!valid&&<small>Выберите разные доступные связки. Можно сравнить прямой ответ и несколько этапов одной модели.</small>}
-            <label className="check"><input type="checkbox" checked={blind} onChange={e=>setBlind(e.target.checked)}/>Слепое сравнение</label>
-            <label className="check"><input type="checkbox" disabled={!canShare(routes)} checked={common} onChange={e=>setShared(e.target.checked)}/>Одно описание для всех</label>
-            <small>{common?'Время общего анализа учитывается отдельно.':'Каждая связка проходит весь цикл. Для общего описания выберите два или три этапа с одной моделью зрения во всех вариантах.'}</small>
+            <label className="check"><input type="checkbox" checked={blind} onChange={e=>{clearFailure();setBlind(e.target.checked);}}/>Слепое сравнение</label>
+            <label className="check"><input type="checkbox" disabled={!canShare(routes)} checked={common} onChange={e=>{clearFailure();setShared(e.target.checked);}}/>Одно описание для всех</label>
+            <small>{common?'Время общего анализа учитывается отдельно.':'Каждая связка проходит весь цикл. Для общего описания выберите два или три этапа с одной моделью зрения и одинаковыми параметрами анализа.'}</small>
           </>}
           {!helper&&<details className="route-row"><summary>Дополнительный контекст · необязательно</summary>
             {(Object.keys(fields) as (keyof Context)[]).map(key=><label key={key}>{fields[key][0]}
               <textarea rows={2} maxLength={600} placeholder={fields[key][1]} value={context[key]||''}
-                onChange={e=>setContext({...context,[key]:e.target.value})}/></label>)}
+                onChange={e=>{clearFailure();setContext({...context,[key]:e.target.value});}}/></label>)}
           </details>}
         </fieldset>
       </div>
@@ -207,25 +239,25 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
       }}/>}
       {helper&&revision&&<div className="route-row">
         <label>Предложенный промт<textarea rows={4} maxLength={4096} disabled={busy}
-          value={revision} onChange={e=>setRevision(e.target.value)}/></label>
+          value={revision} onChange={e=>{clearFailure();setRevision(e.target.value);}}/></label>
         <div className="actions">
           {source.apply&&<button className="button primary small" type="button" disabled={busy||!revision.trim()} onClick={()=>{
             source.apply?.(revision.trim());close();
           }}>Применить в Студии</button>}
           <button className="text-button" type="button" disabled={busy} onClick={()=>void navigator.clipboard.writeText(revision).catch(()=>setIssue('Выделите и скопируйте промт вручную.'))}>Скопировать промт</button>
-          <button className="text-button" type="button" disabled={busy} onClick={()=>setRevision('')}>Отклонить правку</button>
+          <button className="text-button" type="button" disabled={busy} onClick={()=>{clearFailure();setRevision('');}}>Отклонить правку</button>
         </div>
       </div>}
-      {run.busy?<div className="section-title"><span role="status">{run.cancelling?'Останавливаем…':activeStage?
+      {run.busy?<div className="section-title"><span role="status">{run.cancelling?'Останавливаем…':last?.phase==='waiting_vram'?memoryWait(last):activeStage?
         (last?.blind?'Обработка':activeStage)+' · '+last?.index+' / '+last?.count:'Подготовка моделей…'}</span>
         <button className="button subtle" disabled={!run.active||run.cancelling} type="button" onClick={()=>void run.cancel()}>Остановить</button></div>:
         <>
           <label>{comparing?'Общее сообщение':'Ваше сообщение'}<textarea rows={2} value={message} maxLength={600}
-            placeholder={helper?'Удалось ли сохранить задумку?':'Как тебе фотография?'} onChange={e=>setMessage(e.target.value)}/></label>
+            placeholder={helper?'Удалось ли сохранить задумку?':'Как тебе фотография?'} onChange={e=>{clearFailure();setMessage(e.target.value);}}/></label>
           <small>{comparing?'Каждый вариант получает одинаковое сообщение без предыдущих реплик.':'На каждом шаге передаём фото и до двух последних пар реплик.'}</small>
           <div className="actions">
             <button type="button" className="button primary" disabled={!ready||busy} onClick={()=>submit()}><Send size={16}/>
-              {comparing?'Начать сравнение':log.length?'Продолжить обсуждение':'Отправить изображение'}</button>
+              {retry?'Начать с первого этапа':comparing?'Начать сравнение':log.length?'Продолжить обсуждение':'Отправить изображение'}</button>
             {!comparing&&(!helper||reviewed)&&!!log.length&&<button type="button" disabled={!ready||busy} className="text-button"
               onClick={()=>submit(true)}>Повторить ответ</button>}
             {!helper&&!comparing&&!!history.length&&<button type="button" disabled={busy} className="text-button"

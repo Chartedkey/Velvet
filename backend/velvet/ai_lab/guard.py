@@ -25,7 +25,8 @@ class Protection(StrictModel):
 
 
 class SafetyStop(MemoryLimit):
-    def __init__(self, reason, message):
+    def __init__(self, reason, message, *, free_mib=None):
+        self.free_mib = free_mib
         super().__init__(message)
         self.reason = reason
 

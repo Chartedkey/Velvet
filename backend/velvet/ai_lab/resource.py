@@ -36,6 +36,23 @@ def check_capacity(sample, needed=0, hint=None, reserve=VRAM_RESERVE):
         )
 
 
+def block_count(info):
+    metadata = info.get("model_info")
+    if isinstance(metadata, dict):
+        blocks = number(metadata, str(metadata.get("general.architecture")) + ".block_count")
+        if blocks and 2 <= blocks <= 1024:
+            return blocks
+    raise EngineError("Ollama не сообщила число слоёв модели. Обновите Ollama или выберите «Только GPU».")
+
+
+def plan_split(sample, weights, scratch, blocks):
+    # Approximation only. Layers vary in size, especially for MoE and vision models.
+    validate_sample(sample)
+    budget = sample["gpu"]["free"] - VRAM_RESERVE - scratch - 512
+    layers = max(1, min(blocks * 4 // 5, budget * blocks // weights))
+    return layers, (weights * layers + blocks - 1) // blocks + scratch + 512
+
+
 def installed(name):
     items = ollama_entries("/api/tags")
     # Keep the spelling reported by the running server for show, load, chat and release.
@@ -121,11 +138,15 @@ class ResourceManager:
                 check_capacity(sample)
             await asyncio.sleep(SAMPLE_INTERVAL)
 
-    async def stable(self, needed=0, metrics=None, hint=None, reserve=VRAM_RESERVE):
+    async def stable(self, needed=0, metrics=None, hint=None, reserve=VRAM_RESERVE, ram_needed=0):
         for i in range(3):
             if i:
                 await asyncio.sleep(SAMPLE_INTERVAL)
-            check_capacity(await self.sample(metrics if metrics is not None else {}), needed, hint, reserve)
+            sample = await self.sample(metrics if metrics is not None else {})
+            check_capacity(sample, needed, hint, reserve)
+            if sample["ram_free"] < RAM_RESERVE + ram_needed:
+                raise SafetyStop("ram_limit", f"Свободно {sample['ram_free']} МиБ RAM. Для смешанной загрузки "
+                                 f"с резервом нужно около {RAM_RESERVE + ram_needed} МиБ. Закройте лишние приложения.")
 
     async def release(self, api):
         self.state = "releasing"
@@ -133,7 +154,7 @@ class ResourceManager:
         try:
             async with asyncio.timeout(RELEASE_TIMEOUT):
                 if self.resident and self.owner and self.owner.alive():
-                    name, digest, _ = self.resident
+                    name, digest = self.resident[:2]
                     await self.require_owner()
                     if any(row["digest"] == digest for row in await ollama.loaded(api)):
                         result = await ollama.call(api, "/api/generate", {
@@ -191,7 +212,7 @@ class ResourceManager:
                 raise EngineError("Модель не подтвердила поддержку размышления. Выберите «Авто».")
         elif (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
-        return digest, size
+        return digest, size, block_count(info) if self.engines.preferences.ollama_ram else None
 
     async def prepare_prompt(self, api, body, job, cancel):
         # Wait for the worker under the GPU lock, even if cancellation arrives
@@ -210,10 +231,10 @@ class ResourceManager:
 
     async def generate(self, api, body, job, cancel, model=None):
         self.state = "running"
-        digest, size = model or await self.resolve_model(api, body, job)
+        digest, size, blocks = model or await self.resolve_model(api, body, job)
         name, metrics = body.model, job["metrics"]
         requested = (name, digest, body.options.num_ctx)
-        if self.resident and self.resident != requested:
+        if self.resident and (self.resident[:3] != requested or (self.resident[3] is None) != (blocks is None)):
             job["phase"] = "releasing"
             await self.release(api)
             self.state = "running"
@@ -221,9 +242,13 @@ class ResourceManager:
         if rows and (not self.resident or any(row["digest"] != digest for row in rows)):
             raise EngineError("В Ollama уже загружена сторонняя модель. Завершите её работу перед тестом.")
         # Preliminary headroom for weights, context and scratch. Verify actual placement before sending text.
-        needed = 0 if rows else (size + MIB - 1) // MIB + 512 + body.options.num_ctx // 8
-        if isinstance(body, PhotoDraft) or isinstance(body, PhotoTurn) and body.image:
-            needed += 512  # Additional headroom for the image projector and visual tokens.
+        weights = (size + MIB - 1) // MIB
+        layers = self.resident[3] if rows else None
+        scratch = 512 + body.options.num_ctx // 8
+        image = isinstance(body, PhotoDraft) or isinstance(body, PhotoTurn) and body.image
+        visual = 512 if image else 0  # Headroom for the image projector and visual tokens.
+        scratch += visual
+        needed = visual if rows else weights + scratch
         metrics["warm"] = bool(rows)
         metrics["estimated_mib"] = needed
         # VRAM counters can lag behind process exit. Never lower the reserve.
@@ -234,14 +259,17 @@ class ResourceManager:
         retry_memory = not rows and isinstance(body, (PhotoTurn, Draft, PhotoDraft))
         while True:
             try:
-                await self.stable(needed, metrics, hint)
+                if blocks and not rows:
+                    layers, needed = plan_split(await self.sample(metrics), weights, scratch, blocks)
+                    metrics.update(estimated_mib=needed, gpu_layers=layers)
+                await self.stable(needed, metrics, hint, ram_needed=weights + scratch if blocks and not rows else 0)
                 break
             except SafetyStop as error:
                 if not retry_memory or error.reason != "preflight":
                     raise
                 if time.monotonic() >= deadline:
-                    if isinstance(body, Draft) and error.free_mib is not None:
-                        overhead = needed - (size + MIB - 1) // MIB + VRAM_RESERVE
+                    if not blocks and isinstance(body, Draft) and error.free_mib is not None:
+                        overhead = needed - weights + VRAM_RESERVE
                         job["max_model_mib"] = max(0, error.free_mib - overhead)
                     raise
                 self.current.update(phase="waiting_vram", preflight={
@@ -258,13 +286,16 @@ class ResourceManager:
         if cancel.is_set():
             return
         job["phase"] = "loading"
-        self.resident = requested
+        options = {"num_ctx": body.options.num_ctx}
+        if layers is not None:
+            options["num_gpu"] = metrics["gpu_layers"] = layers
+        self.resident = (*requested, layers)
         record(self.storage, "resources", "load")
         start = time.monotonic()
         if not (isinstance(body, PhotoTurn) and rows):
             result = await ollama.call(api, "/api/generate", {
                 "model": name, "stream": False, "keep_alive": 120,
-                "options": {"num_ctx": body.options.num_ctx},
+                "options": options,
             })
             if result.get("done") is not True:
                 raise ValueError
@@ -272,9 +303,11 @@ class ResourceManager:
         rows = await ollama.loaded(api)
         row = next((r for r in rows if r["digest"] == digest), {})
         total, gpu = number(row, "size"), number(row, "size_vram")
-        if not total or not gpu or gpu < total:
+        if not total or not gpu or gpu > total:
+            raise SafetyStop("placement", "Ollama не подтвердила загрузку на GPU. Проверьте драйвер и память.")
+        if layers is None and gpu < total:
             raise SafetyStop("placement", "Полная загрузка в GPU не подтверждена. Уменьшите контекст или выберите меньшую модель.")
-        metrics.update(model_mib=total // MIB, gpu_mib=gpu // MIB)
+        metrics.update(model_mib=total // MIB, gpu_mib=gpu // MIB, ram_mib=(total - gpu) // MIB)
         check_capacity(await self.sample(metrics))
         await self.require_owner()
         if cancel.is_set():
@@ -291,7 +324,7 @@ class ResourceManager:
         # Keep unvalidated model output out of the public job and event stream.
         structured = isinstance(body, (PhotoDraft, Draft))
         private = {"text": "", "metrics": metrics} if structured else job
-        await ollama.complete(api, body, keep, private, job["started"], before_retry, cancel)
+        await ollama.complete(api, body, keep, private, job["started"], before_retry, cancel, layers)
         if cancel.is_set():
             return
         if isinstance(body, PhotoDraft):

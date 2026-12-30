@@ -3,7 +3,7 @@ import { AppearanceLibrary } from './appearance';
 import { clean, initialPlan, ScenePlan, SceneProjects, type Details, type Plan, type Project } from './scenePlan';
 import { type Ask, type Proposal, SceneDiscussion, useDiscussion } from './sceneDiscussion';
 import { MessageCircle, Sparkles, WandSparkles } from 'lucide-react';
-import { memoryWait, ModelSelect, useRun } from './labTools';
+import { ModelMemory, type Placement, memoryWait, ModelSelect, useRun } from './labTools';
 import type { PromptText, useArchive } from './promptLibrary';
 import type { Run } from './labTools';
 
@@ -21,7 +21,7 @@ type Version = {
   scene: string; original?: string; draft: Draft; settings: string; number: number;
   options: {plan?:Plan; mode: string; art: string; customArt: string; appearance: string; outfit:string; negative: boolean; weights: boolean};
 };
-type Response = Run & { reason?:string; comfy_stopped?:boolean; max_model_mib?:number; draft?: Draft; proposal?: Proposal; metrics?: {continuations?: number} };
+type Response = Run & { reason?:string; comfy_stopped?:boolean; max_model_mib?:number; draft?: Draft; proposal?: Proposal; metrics?: Placement & {continuations?: number} };
 
 export function usePrompt(refresh: () => void, profile: string, style: string, signature: string, archive:ReturnType<typeof useArchive>, studio=false) {
   const [mode, setMode] = useState(studio ? 'adapt' : 'original');
@@ -280,6 +280,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       {h.together && h.dialog.candidate && <small className="muted">Примите или отклоните предложение, чтобы изменить персонажей и карточку.</small>}
       {(!simple || h.auto) && <label className="check"><input type="checkbox" checked={h.auto} disabled={disabled}
         onChange={e=>h.setAuto(e.target.checked)}/>При обрыве по лимиту запросить более короткий вариант · до двух повторов</label>}
+      {run.result?.status==='completed' && <ModelMemory metrics={run.result.metrics} timing/>}
       {!!run.result?.metrics?.continuations && <small role="status">Повторов из-за лимита · {run.result.metrics.continuations}</small>}
       {h.dialog.open && <SceneDiscussion clearUndo={h.clearUndo} dialog={h.dialog} disabled={disabled} available={available || (configured && h.together && !!h.dialog.message.trim())} ask={h.ask}/>}
       {h.canWeight && (!simple || h.weights) && <div>
@@ -298,6 +299,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       {run.error && <div role="alert" className="lab-alert">
         {run.result?.reason==='preflight'&&<p>{run.result.comfy_stopped?'ComfyUI остановлен. ':''}Помощник не загружен · {h.model}</p>}
         {run.error}
+        {run.result?.max_model_mib!=null&&<p>Для этой модели можно разрешить частичную загрузку в RAM. В разделе «Тестирование ИИ» откройте «Обзор» → «Память Ollama» → «GPU и RAM».</p>}
         {run.result?.reason==='preflight'&&h.asking&&h.dialog.open&&!!h.dialog.message.trim()&&<p>Уточнение сохранено в поле выше. После освобождения памяти нажмите «Отправить» или Ctrl + Enter.</p>}
       </div>}
       {run.result?.status === 'cancelled' && <small>Подготовка остановлена. Описание сохранено.</small>}

@@ -19,6 +19,7 @@ from .engines import ENDPOINTS, NAMES, EngineError, EngineSetup, portable, probe
 
 
 class Preferences(StrictModel):
+    ollama_ram: StrictBool = False
     auto_start: StrictBool = True
     stop_comfy_for_prompt: StrictBool = True
     stop_on_exit: StrictBool = True

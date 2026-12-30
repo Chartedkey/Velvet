@@ -2,6 +2,31 @@ import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { API, request } from './api';
 
+export function OllamaMemory({ ram, disabled, save }: {
+  ram?: boolean; disabled: boolean; save: (ram: boolean) => void;
+}) {
+  return <div className="lab-policy">
+    <label>Память Ollama
+      <select value={ram ? 'hybrid' : 'gpu'} disabled={disabled} onChange={e => save(e.target.value === 'hybrid')}>
+        <option value="gpu">Только GPU</option>
+        <option value="hybrid">GPU и RAM</option>
+      </select>
+    </label>
+    <small className="muted">{ram
+      ? 'Часть модели работает в оперативной памяти. Ответ может занять больше времени.'
+      : 'Модель должна поместиться в видеопамять. Если места мало, выберите «GPU и RAM».'}
+      {' '}Действует со следующего запроса во всех задачах Ollama, включая помощника и анализ фото. У ComfyUI отдельная настройка.</small>
+  </div>;
+}
+
+export type Placement = { gpu_mib?:number; ram_mib?:number; tokens_s?:number; ttft_ms?:number };
+export function ModelMemory({ metrics: m, timing }: { metrics?: Placement; timing?: boolean }) {
+  if (m?.gpu_mib == null || m.ram_mib == null) return null;
+  return <small className="muted">Модель по данным Ollama · GPU {m.gpu_mib} МиБ · RAM ≈ {m.ram_mib} МиБ
+    {timing && m.ttft_ms != null && ' · Первый токен ' + m.ttft_ms + ' мс'}
+    {m.tokens_s != null && ' · ' + m.tokens_s.toLocaleString('ru-RU') + ' ток/с'}</small>;
+}
+
 export type Policy = { mode: 'strict' | 'adaptive' | 'custom'; reserve: number; seconds: number };
 const standard: Policy = { mode: 'adaptive', reserve: 1024, seconds: 2 };
 

@@ -176,10 +176,12 @@ def join_answer(prefix, extra):
     return prefix + extra
 
 
-async def complete(api, request, keep, job, start, before_retry, cancel):
+async def complete(api, request, keep, job, start, before_retry, cancel, gpu_layers=None):
     """All retries stay in the same queue slot and under the existing memory watchdog."""
     metrics = job["metrics"]
     payload = request.payload(keep or (120 if request.auto_continue else 0))
+    if gpu_layers is not None:
+        payload["options"]["num_gpu"] = gpu_layers
     await chat(api, payload, job, start)
     if not request.auto_continue:
         return

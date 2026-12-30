@@ -409,7 +409,7 @@ test('lab keeps local tests separate, streams a response and controls retention'
     contentType: 'text/event-stream',
     body: ['running', 'completed'].map(status => 'data: ' + JSON.stringify({
       status, phase: status, text: status === 'completed' ? 'Ответ тестового сервера' : 'Ответ',
-      metrics: { limited: true, tokens_s: 25, tokens: 10, peak_vram: 5010, peak_ram: 20000 },
+      metrics: { gpu_mib: 4096, ram_mib: 1024, limited: true, tokens_s: 25, tokens: 10, peak_vram: 5010, peak_ram: 20000 },
     }) + '\n\n').join(''),
   }));
   await page.route('**/api/v1/lab/jobs/lab1', route => route.fulfill({ json: { deleted: true } }));
@@ -424,6 +424,12 @@ test('lab keeps local tests separate, streams a response and controls retention'
   const area = page.locator('.lab');
   await expect(area.getByText('NVIDIA · тест')).toBeVisible();
   await page.screenshot({path: '../docs/screenshots/lab-overview.png'});
+  const memory = area.getByLabel('Память Ollama');
+  await expect(memory).toHaveValue('gpu');
+  await memory.selectOption('hybrid');
+  await expect(memory).toHaveValue('hybrid');
+  await expect(area.getByText(/Часть модели работает/)).toBeVisible();
+  await area.getByText('Движки и память').locator('..').screenshot({path: '../docs/screenshots/ollama-memory.png'});
   await area.getByLabel('Хранить модель').selectOption('300');
   await expect(area.getByLabel('Хранить модель')).toHaveValue('300');
   await area.getByText('Проверить заново').click();
@@ -435,12 +441,14 @@ test('lab keeps local tests separate, streams a response and controls retention'
   await area.getByLabel('Модель Ollama').selectOption(name);
   await expect.poll(() => preferences.selection).toBe(name);
   expect(preferences.keep_alive).toBe(300);
+  expect(preferences).toMatchObject({ollama_ram:true});
   const input = area.getByLabel('Тестовое сообщение');
   await area.getByLabel(/Продолжать ответ при достижении лимита/).check();
   await input.fill('Отдельное сообщение');
   await input.press('Enter');
   await expect(area.getByText('Ответ тестового сервера')).toBeVisible();
   await expect(area.getByText('25 ток/с')).toBeVisible();
+  await expect(area.getByText('В RAM · оценка')).toBeVisible();
   expect(prompts[0].model).toBe(name);
   expect(prompts[0]).toMatchObject({auto_continue:true});
   await page.screenshot({path: '../docs/screenshots/lab-text.png'});
@@ -1054,7 +1062,7 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
     {proposal:{reply:'Добавим свет.',scene:first}},
     {proposal:{reply:'Золотые отблески.',scene:second}},
     {status:'failed',phase:'failed',reason:'preflight',comfy_stopped:true,max_model_mib:7464,error:'Не хватает 434 МиБ.'},
-    {proposal:{reply:'Свет смягчён.',scene:second}},
+    {proposal:{reply:'Свет смягчён.',scene:second},metrics:{gpu_mib:6200,ram_mib:1800,tokens_s:12}},
   ];
   type Body = {scene:string; discussion?:{message:string; previous:unknown[]}};
   const calls: Body[] = [];
@@ -1193,10 +1201,12 @@ test('scene dialogue accepts edited proposals, discards rejected context and res
   await question.fill('Сделай свет мягче');
   await button('Отправить').click();
   await expect(area.getByText(/Уточнение сохранено в поле/)).toBeVisible();
+  await expect(area.getByText(/можно разрешить частичную загрузку в RAM/)).toBeVisible();
   await expect(picker.locator('option:checked')).toContainText('по оценке помещается');
   await expect(question).toHaveValue('Сделай свет мягче');
   await question.press('Control+Enter');
   await expect(panel.getByText('Свет смягчён.')).toBeVisible();
+  await expect(area.getByText(/GPU 6200 МиБ · RAM ≈ 1800 МиБ · 12 ток/)).toBeVisible();
   await expect(question).toHaveValue('');
   await expect(area.getByText(/Уточнение сохранено в поле/)).toHaveCount(0);
 });

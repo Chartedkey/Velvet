@@ -1,3 +1,4 @@
+import { PortraitPicker, portraitUrl, type Card } from './looks';
 import { useState } from 'react';
 import { ImagePlus, Trash2 } from 'lucide-react';
 import { FaceCrop, FaceFiles, initialCrop } from './faceCrop';
@@ -6,7 +7,7 @@ import type { FaceFile, Photo, Crop } from './faceCrop';
 import { defaults, DetailOptions, readPhoto, readScene, type Detail } from './faceDetail';
 
 export type Reference = Photo & {
-  detail: Detail; mode: 'frame' | 'face'; frameStrength: number; faceStrength: number; crop: Crop;
+  portraitName?:string; detail: Detail; mode: 'frame' | 'face'; frameStrength: number; faceStrength: number; crop: Crop;
 };
 
 export const strength = (ref: Reference) => ref.mode === 'frame' ? ref.frameStrength :
@@ -17,12 +18,18 @@ export function ReferenceInput({ value, set, disabled, width, height, busy, resu
   files: FaceFile[]; refresh: () => void; resultUrl?: string; width: number; height: number; busy: (v: boolean) => void;
 }) {
   const [issue, setIssue] = useState('');
-  async function pick(source: File | string) {
+  async function pick(source: File | string, card?:Card) {
+    if(card && value && !window.confirm('Заменить референс и его настройки портретом из анкеты?'))return;
     setIssue('');
     busy(true);
     try {
       const photo = await readPhoto(source, 16000000);
-      if (value?.mode === 'face' && Math.min(photo.width, photo.height) < 32) throw new Error();
+      if ((card || value?.mode === 'face') && Math.min(photo.width, photo.height) < 32) throw new Error();
+      if(card) {
+        set({...photo,portraitName:card.name,detail:{...defaults,mode:'auto'},mode:'face',
+          frameStrength:45,faceStrength:60,crop:initialCrop(photo)});
+        return;
+      }
       set({ ...photo, detail:value?.detail ?? defaults, mode:value?.mode ?? 'frame', frameStrength:value?.frameStrength ?? 45,
         faceStrength:value?.faceStrength ?? 60, crop:initialCrop(photo) });
     } catch {
@@ -51,6 +58,7 @@ export function ReferenceInput({ value, set, disabled, width, height, busy, resu
             if (file) void pick(file);
           }}/>
       </label>
+      <PortraitPicker label="Портрет из анкеты" disabled={disabled} choose={card=>void pick(portraitUrl(card),card)}/>
       {resultUrl && <button type="button" className="text-button" disabled={disabled}
         onClick={() => void pick(resultUrl)}>Взять последний результат</button>}
       {value && <button className="text-button" type="button" disabled={disabled}
@@ -58,6 +66,8 @@ export function ReferenceInput({ value, set, disabled, width, height, busy, resu
     </div>
     {issue && <small className="lab-alert" role="alert">{issue}</small>}
     {value && <>
+      {value.portraitName && <small>Портрет · {value.portraitName}. {value.mode==='face' && 'Выделите одно лицо квадратом. '}
+        При смене текста портрет остаётся подключённым.</small>}
       <div className="face-tabs" role="group" aria-label="Назначение референса">
         <button type="button" disabled={disabled} aria-pressed={value.mode === 'frame'}
           onClick={() => set({...value, mode:'frame'})}>Весь кадр</button>

@@ -11,7 +11,7 @@ export type Detail = keyof typeof labels;
 export type Details = Partial<Record<Detail,string>>;
 export type Plan = {
   initiative:string; card:boolean; details:Details; locked:Detail[];
-  cast:{role:string; appearance:string}[];
+  cast:{role:string; appearance:string; outfit?:string}[];
 };
 export const initialPlan:Plan = {initiative:'partner',card:false,details:{},locked:[],cast:[]};
 export type Dialogue = {
@@ -64,11 +64,13 @@ export function ScenePlan({plan,set,disabled,remember}: {remember:(text:string,n
         placeholder="Например, прохожая слева" disabled={disabled} onChange={e=>edit(i,{role:e.target.value})}/></label>
       <label>Внешность для сцены<textarea rows={2} maxLength={800} value={character.appearance} disabled={disabled}
         onChange={e=>edit(i,{appearance:e.target.value})}/></label>
+      <label>Одежда для сцены<textarea rows={2} maxLength={400} value={character.outfit||''} disabled={disabled}
+        onChange={e=>edit(i,{outfit:e.target.value||undefined})}/></label>
       {!character.appearance.trim() && <small className="lab-alert">Введите внешность или уберите этого персонажа.</small>}
     </div>)}
     {cast.length<4 && <AppearanceLibrary disabled={disabled} current="" label="Добавить персонажа из библиотеки"
-      apply={(appearance,name)=>{remember(appearance,name);set({...plan,cast:[...cast,{role:'',appearance}]});}}/>}
-    {!!cast.length && <small className="muted">До четырёх персонажей. Помощник получит только роль и текст внешности. Анкеты останутся без изменений.</small>}
+      apply={(appearance,name,outfit)=>{remember(appearance,name);set({...plan,cast:[...cast,{role:'',appearance,...(outfit?{outfit}:{})}]});}}/>}
+    {!!cast.length && <small className="muted">До четырёх персонажей. Помощник получит только роль, внешность и одежду в виде текста. Анкеты останутся без изменений.</small>}
   </div>;
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Check, Columns2, Download, FolderInput, Heart, Images, Maximize2, Minimize2, RefreshCw, Shuffle, Trash2, X } from 'lucide-react';
-import { API, request } from './api';
+import { API, request, type Character } from './api';
+import { PortraitPicker, portraitUrl, type Card } from './looks';
 import type { Detail } from './faceDetail';
 import './gallery.css';
 
@@ -79,7 +80,8 @@ function Parameters({frame, restore, edit, busy}: {
   </section>;
 }
 
-export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restore:(value:Restore)=>void;openStudio:()=>void}) {
+export function LocalGallery({active,refresh,demo, restore, openStudio}: {
+  active:Character|null;refresh:()=>Promise<unknown>;demo:ReactNode;restore:(value:Restore)=>void;openStudio:()=>void}) {
   const [tab,setTab]=useState('studio');
   const tests=tab==='tests';
   const [shelf,setShelf]=useState<Shelf>();
@@ -90,6 +92,8 @@ export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restor
   const [search,setSearch]=useState('');
   const [selected,setSelected]=useState('');
   const [pair,setPair]=useState<string[]>([]);
+  const [anchor,setAnchor]=useState<Card>();
+  const [reviews,setReviews]=useState<Record<string,Record<string,string>>>({});
   const [full,setFull]=useState(false);
   const [busy,setBusy]=useState(false);
   const [issue,setIssue]=useState('');
@@ -107,7 +111,8 @@ export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restor
   const compare=selected==='compare';
   const preview=compare ? items.filter(f=>pair.includes(f.id)) : current?[current]:[];
   function clear() { setFavorite(false); setModel(''); setCharacter(''); setDay(''); setSearch(''); setLimit(36); }
-  function close() { setSelected(''); setFull(false); }
+  function endSeries() {setAnchor(undefined);setReviews({});}
+  function close() { endSeries(); setSelected(''); setFull(false); }
   useEffect(()=>{
     if(tab==='demo') return;
     let active=true;
@@ -132,6 +137,17 @@ export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restor
       setRevision(n=>n+1);
     } catch(e) {setIssue((e as Error).message);setBusy(false);}
   }
+  async function savePortrait(frame:Frame) {
+    if(!active?.persona_id || !active.version || !window.confirm(
+      'Сделать кадр основным портретом персонажа «'+active.name+'»? Копия останется в анкете после удаления кадра. Прежний портрет сохранится в референсах. Подтверждаю право использования и возраст 18+ людей на изображении.'))return;
+    setIssue('');setNote('');setBusy(true);
+    try {
+      await request(url+'/'+frame.id+'/portrait?owner='+encodeURIComponent(active.persona_id)+'&version='+active.version+'&consent=true','POST');
+      await refresh();
+      setNote('Портрет сохранён в анкете · '+active.name);
+    } catch(e) {setIssue((e as Error).message);}
+    finally {setBusy(false);}
+  }
   function heart(f:Frame) {
     return <button className="icon-btn" disabled={busy} aria-label="Избранное кадра" aria-pressed={!!f.favorite}
       onClick={()=>void mutate(f,'PATCH',{favorite:!f.favorite})}><Heart size={18} fill={f.favorite?'currentColor':'none'}/></button>;
@@ -141,7 +157,10 @@ export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restor
       {f.imported?<Check size={16}/>:<FolderInput size={16}/>}{f.imported?'Добавлено':'Добавить в Галерею'}</button>;
   }
   function move(delta:number) {
-    if(!compare && rows.length>1)setSelected(rows[index<0?0:(index+delta+rows.length)%rows.length].id);
+    if(!compare && rows.length>1) {
+      setNote('');
+      setSelected(rows[index<0?0:(index+delta+rows.length)%rows.length].id);
+    }
   }
   const alert=issue?<div className="lab-alert" role="alert">{issue}</div>:note?<div role="status" className="lab-feedback">{note}</div>:null;
   return <main className="view-scroll local-gallery">
@@ -200,7 +219,7 @@ export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restor
       {limit<rows.length && <button className="button subtle load-frames" onClick={()=>setLimit(limit+36)}>Показать ещё</button>}
       {!!preview.length && <dialog className={'modal viewer'+(full?' expanded':'')} aria-label={compare?'Сравнение кадров':'Просмотр кадра'}
         ref={el=>{if(el&&!el.open)el.showModal();}} onCancel={e=>{e.preventDefault();close();}}
-        onKeyDown={e=>{if(e.target instanceof HTMLInputElement)return;
+        onKeyDown={e=>{if(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)return;
           if(e.key==='ArrowRight')move(1);if(e.key==='ArrowLeft')move(-1);}}>
         <header className="section-title"><div className="actions">
           {compare?<strong>Сравнение кадров</strong>:<>
@@ -213,20 +232,43 @@ export function LocalGallery({demo, restore, openStudio}: {demo:ReactNode;restor
           <button className="icon-btn" aria-label="Закрыть" onClick={close}><X size={20}/></button>
         </div></header>
         {alert}
-        <div className={'viewer-layout'+(compare?' paired':'')}>
+        {anchor && current && !full && <section className="series-review">
+          {['Узнаю персонажа','Сцена соблюдена'].map(title=>{
+            const values=Object.values(reviews).map(item=>item[title]).filter(Boolean);
+            return <label key={title}>{title} · {values.filter(v=>v==='yes').length} из {values.length}
+              <select aria-label={title} value={reviews[current.id]?.[title]||''} onChange={event=>{
+                setReviews({...reviews,[current.id]:{...reviews[current.id],[title]:event.target.value}});
+              }}>
+                <option value="">Без оценки</option><option value="yes">Да</option><option value="no">Нет</option>
+              </select>
+            </label>;
+          })}
+          <div><button className="text-button" onClick={endSeries}>Завершить сравнение</button>
+            <small>Оценки хранятся до конца сравнения.</small></div>
+        </section>}
+        <div className={'viewer-layout'+(compare||anchor?' paired':'')}>
+          {anchor && <div className="frame-display">
+            <img src={portraitUrl(anchor)} alt={'Основной портрет · '+anchor.name}/>
+            <small>Основной портрет · {anchor.name}</small>
+          </div>}
           {preview.map(f=><div key={f.id} className="frame-display">
             <Picture frame={f} tests={tests}/>
             <small>{f.model||label(f)}{f.seed!=null?' · Seed '+f.seed:''}</small>
             <div className="actions">
               <a className="button small subtle" download={f.id+'.png'} href={source(f,tests)}><Download size={15}/>Скачать PNG</a>
               {tests?add(f):heart(f)}
-              {!tests&&!compare&&<button className="icon-btn" disabled={busy} aria-label="Удалить кадр" onClick={()=>void mutate(f,'DELETE')}><Trash2 size={17}/></button>}
+              {!tests&&!compare&&!anchor&&<button className="icon-btn" disabled={busy} aria-label="Удалить кадр" onClick={()=>void mutate(f,'DELETE')}><Trash2 size={17}/></button>}
               {compare && <button className="text-button" onClick={()=>{setFull(false);setSelected(f.id);}}>Параметры</button>}
-              {f.original && !compare && items.some(row=>row.id===f.original) &&
+              {f.original && !anchor && !compare && items.some(row=>row.id===f.original) &&
                 <button className="text-button" onClick={()=>{setPair([f.original!,f.id]);setSelected('compare');}}>Сравнить с исходной сценой</button>}
             </div>
+            {!tests && !compare && !anchor && !full && <div className="actions">
+              <PortraitPicker label="Сравнить с портретом" disabled={busy} choose={card=>{setNote('');setAnchor(card);}}/>
+              {active?.persona_id && <button className="text-button" disabled={busy}
+                onClick={()=>void savePortrait(f)}>Сделать основным портретом · {active.name}</button>}
+            </div>}
           </div>)}
-          {current && !tests && <Parameters key={current.id} frame={current} busy={busy} restore={restore}
+          {current && !tests && !anchor && <Parameters key={current.id} frame={current} busy={busy} restore={restore}
             edit={characters=>void mutate(current,'PATCH',{characters})}/>}
         </div>
       </dialog>}

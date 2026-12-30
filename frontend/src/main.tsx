@@ -256,7 +256,7 @@ function App() {
           go('chat');
         }} />}
       {state && page === 'gallery' && (lab.snapshot?.enabled ?
-        <LocalGallery demo={demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
+        <LocalGallery active={state.character} refresh={refresh} demo={demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
         lab.snapshot ? demoGallery : <p>{lab.issue || 'Открываем Галерею…'}</p>)}
       {state && page === 'settings' && <SettingsView state={state} save={updateSettings} reset={() => {
         void mutate('/state', 'DELETE').then(ok => {

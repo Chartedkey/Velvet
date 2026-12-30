@@ -235,7 +235,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       }
       setError('');
       setReference({...next,mode,frameStrength:strength??45,faceStrength:strength??60,
-        detail:detail?{...detail,mode:manual?'manual':'auto',sceneStrength:strength??25}:next.detail});
+        detail:detail?{...detail,mode:manual?'manual':'auto',sceneStrength:strength??25}:{...next.detail,mode:'single'}});
       setRequiredPhoto(undefined); setPendingFace(undefined);
     } else if (next && pendingFace) {
       setReference({...next, detail:{...next.detail, prompt:pendingFace.prompt, negative:pendingFace.negative}});

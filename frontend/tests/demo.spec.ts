@@ -980,23 +980,23 @@ test('appearance library edits a local vision draft and reuses a different perso
   const open = area.getByRole('button',{name:'Библиотека внешности'});
   await open.click();
   const library = page.getByRole('dialog',{name:'Библиотека внешности'});
-  const pick = library.getByRole('combobox');
+  const pick = library.getByLabel('Персонаж для сцены');
   await pick.selectOption(copy);
-  await expect(library.getByRole('textbox')).toHaveValue(long);
+  await expect(library.getByLabel('Текст для этой сцены')).toHaveValue(long);
   const apply = library.getByRole('button',{name:'Подставить внешность'});
   await expect(apply).toBeDisabled();
   await pick.selectOption(original);
-  await expect(library.getByRole('textbox')).toHaveValue(edited);
+  await expect(library.getByLabel('Текст для этой сцены')).toHaveValue(edited);
   await page.setViewportSize({width:390,height:800});
   expect(await library.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({path:'../docs/screenshots/appearance-picker.png',animations:'disabled'});
-  await library.getByRole('textbox').fill('Серые глаза, коса.');
+  await library.getByLabel('Текст для этой сцены').fill('Серые глаза, коса.');
   await apply.click();
   await page.setViewportSize({width:1440,height:900});
   await expect(area.getByLabel(/Внешность персонажа/)).toHaveValue('Серые глаза, коса.');
   await open.click();
   await pick.selectOption(original);
-  await expect(library.getByRole('textbox')).toHaveValue(edited);
+  await expect(library.getByLabel('Текст для этой сцены')).toHaveValue(edited);
   await library.getByRole('button',{name:'Закрыть'}).click();
   await nav(page,'Профиль');
   await expect(profile).toHaveValue(copy);
@@ -1345,9 +1345,11 @@ test('studio uses local models without an active chat and preserves the exact re
   });
   await page.route('**/api/v1/lab/prompt-history', route => route.fulfill({json:{enabled:false,prompts:[]}}));
   await page.route('**/api/v1/lab/appearances', route => route.fulfill({json:{
-    items:[{id:'one',name:'Персонаж из библиотеки',appearance:'Рыжие волосы'}]}}));
+    items:[{id:'one',name:'Персонаж из библиотеки',appearance:'Рыжие волосы',portrait:'abc+1',
+      outfits:[{name:'Прогулка',description:'Бежевый тренч'}]}]}}));
   await page.route('**/api/v1/lab/prompt', route => {
-    expect(route.request().postDataJSON()).toMatchObject({model,appearance:'Рыжие волосы',art:'cinematic',scene:'Прогулка по набережной'});
+    expect(route.request().postDataJSON()).not.toHaveProperty('portrait');
+    expect(route.request().postDataJSON()).toMatchObject({model,appearance:'Рыжие волосы',outfit:'Бежевый тренч и шарф',art:'cinematic',scene:'Прогулка по набережной'});
     return route.fulfill({json:{id:'draft'}});
   });
   await page.route('**/api/v1/studio/images', route => {
@@ -1387,7 +1389,12 @@ test('studio uses local models without an active chat and preserves the exact re
   await expect(button('Добавить персонажа из библиотеки')).toBeVisible();
   await button('Быстро').click();
   await button('Выбрать персонажа').click();
+  await page.route('**/api/v1/lab/appearances/one/portrait?ref=abc%2B1',route=>route.fulfill({path:'public/portrait.webp'}));
   await page.getByLabel('Персонаж для сцены').selectOption('one');
+  await page.getByLabel('Комплект одежды').selectOption({label:'Прогулка'});
+  await expect(page.getByLabel('Одежда для этой сцены')).toHaveValue('Бежевый тренч');
+  await page.getByLabel('Одежда для этой сцены').fill('Бежевый тренч и шарф');
+  await page.getByRole('dialog').screenshot({path:'../docs/screenshots/looks.png',animations:'disabled'});
   await page.getByRole('button',{name:'Подставить внешность'}).click();
   await studio.getByLabel('Описание на русском языке').fill('Прогулка по набережной');
   await studio.getByLabel('Художественный стиль').selectOption('cinematic');
@@ -1401,6 +1408,10 @@ test('studio uses local models without an active chat and preserves the exact re
   expect(Number.isInteger(posts[0].params.seed)).toBeTruthy();
   await button('Расширенный').click();
   await expect(studio.getByText('Добавить референс',{exact:true})).toBeVisible();
+  await button('Портрет из анкеты').click();
+  await studio.getByLabel('Чей портрет использовать').selectOption('one');
+  await expect(studio.getByLabel('Обработка лица')).toHaveValue('auto');
+  await button('Убрать').click();
   await studio.getByLabel('Шаги',{exact:true}).fill('30');
   await studio.getByLabel('Помощник промтов').uncheck();
   await studio.getByLabel('Промт · теги').fill('different');
@@ -1465,6 +1476,19 @@ test('local gallery filters, compares, imports and restores a frame without auto
   await page.route('**/api/v1/gallery/*/thumbnail?*',route=>route.fulfill({path:'public/'+image(route.request().url().split('/').at(-2)!)}));
   await page.route('**/api/v1/studio/images/*',route=>route.fulfill({path:'public/'+image(route.request().url().split('/').pop()!)}));
   await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await expect(page.getByRole('heading',{name:'Алиса',exact:true})).toBeVisible();
+  const active=(await (await page.request.get('/api/v1/state')).json()).character;
+  let portraitPosts=0;
+  await page.route('**/api/v1/gallery/a/portrait?*',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    expect(route.request().method()).toBe('POST');
+    expect(params.get('owner')).toBe(active.persona_id);
+    expect(params.get('version')).toBe(String(active.version));
+    expect(params.get('consent')).toBe('true');
+    portraitPosts++;
+    return route.fulfill({json:{saved:true}});
+  });
   await nav(page,'Галерея');
   const area=page.locator('.local-gallery');
   const button=(name:string)=>area.getByRole('button',{name,exact:true});
@@ -1484,6 +1508,29 @@ test('local gallery filters, compares, imports and restores a frame without auto
   await area.getByLabel('Поиск').fill('42');
   await expect(cards).toHaveCount(1);
   await button('Сбросить').click();
+  await page.route('**/api/v1/lab/appearances',route=>route.fulfill({json:{items:[{id:'one',name:'Алиса',appearance:'',portrait:'1'}]}}));
+  await page.route('**/api/v1/lab/appearances/one/portrait?*',route=>route.fulfill({path:'public/portrait.webp'}));
+  await cards.first().getByRole('button',{name:/Открыть/}).click();
+  const savePortrait=button('Сделать основным портретом · Алиса');
+  page.once('dialog',d=>d.dismiss());
+  await savePortrait.click();
+  expect(portraitPosts).toBe(0);
+  page.once('dialog',d=>d.accept());
+  await savePortrait.click();
+  await expect(area.getByRole('dialog').getByRole('status')).toContainText('Портрет сохранён');
+  expect(portraitPosts).toBe(1);
+  await button('Сравнить с портретом').click();
+  await area.getByLabel('Чей портрет использовать').selectOption('one');
+  await expect(area.getByAltText('Основной портрет · Алиса')).toBeVisible();
+  await area.getByLabel('Узнаю персонажа').selectOption('yes');
+  await area.getByLabel('Сцена соблюдена').selectOption('no');
+  await button('Следующий кадр').click();
+  await expect(area.getByLabel('Узнаю персонажа')).toHaveValue('');
+  await expect(area.getByAltText('Основной портрет · Алиса')).toBeVisible();
+  await button('Предыдущий кадр').click();
+  await expect(area.getByLabel('Сцена соблюдена')).toHaveValue('no');
+  await button('Завершить сравнение').click();
+  await page.keyboard.press('Escape');
   await button('Для сравнения').first().click();
   await button('Для сравнения').nth(1).click();
   await button('Сравнить · 2 / 2').click();
@@ -1538,4 +1585,37 @@ test('local gallery filters, compares, imports and restores a frame without auto
   expect(await area.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
   expect(generated).toBeFalsy();
   expect(errors).toEqual([]);
+});
+
+test('portrait and changeable outfits persist independently of the avatar', async ({page})=>{
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await expect(page.getByRole('heading',{name:'Алиса',exact:true})).toBeVisible();
+  await nav(page,'Профиль');
+  const tab=page.getByLabel('Разделы профиля').getByRole('button',{name:'Внешность'});
+  await tab.click();
+  await page.getByLabel('Подтверждаю право использования').check();
+  const photo=await readFile('public/portrait.webp');
+  await page.getByLabel('Добавить фото').setInputFiles(['first','second'].map(name=>({
+    name:name+'.webp',mimeType:'image/webp',buffer:photo,
+  })));
+  const avatar=page.getByRole('combobox',{name:'Аватар',exact:true});
+  const portrait=page.getByRole('combobox',{name:'Основной портрет',exact:true});
+  await avatar.selectOption({label:'Референс 1'});
+  await portrait.selectOption({label:'Референс 2'});
+  const selected=await portrait.inputValue();
+  const first=await avatar.inputValue();
+  expect(selected).not.toEqual(first);
+  await page.getByRole('button',{name:'Добавить комплект'}).click();
+  await page.getByLabel('Название комплекта').fill('Париж');
+  await page.getByLabel('Одежда и аксессуары').fill('Бежевый тренч');
+  await page.getByLabel('Подтверждаю изменения ключевых полей профиля').check();
+  await page.getByRole('button',{name:'Сохранить персонажа'}).click();
+  await expect(page.getByRole('status')).toContainText('Профиль сохранён');
+  await page.reload();
+  await nav(page,'Профиль');
+  await tab.click();
+  await expect(portrait).toHaveValue(selected);
+  await expect(avatar).toHaveValue(first);
+  await expect(page.getByLabel('Одежда и аксессуары')).toHaveValue('Бежевый тренч');
 });

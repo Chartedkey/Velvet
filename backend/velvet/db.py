@@ -63,6 +63,16 @@ def records(connection, collection, *, all_personas=False):
     return list(connection.scalars(statement.order_by(table.c.id)))
 
 
+def portrait_data(connection, persona):
+    # The explicitly designated portrait can be reused without activating another chat.
+    key = persona.portrait_reference_id
+    if not key or key not in persona.reference_ids:
+        return None
+    table = tables["references"]
+    return connection.scalar(select(table.c.data["data"].as_string()).where(
+        table.c.id == key, table.c.data["_persona"].as_string() == persona.id))
+
+
 def get(connection, collection, record_id):
     table = tables[collection]
     return connection.scalar(scope(connection, collection, select(table.c.data).where(table.c.id == record_id)))

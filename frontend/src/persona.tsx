@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { API, request } from './api';
 
+import type { Outfit } from './looks';
+
 export interface Persona {
+  outfits: Outfit[];
+  portrait_reference_id: string | null;
   id: string;
   name: string;
   description: string;

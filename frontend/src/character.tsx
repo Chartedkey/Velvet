@@ -1,3 +1,4 @@
+import { Outfits } from './looks';
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Download, ImagePlus, RotateCcw, UserRound, X } from 'lucide-react';
 import { API, blankCharacter, neutral, portrait, readDraft, request, traitLabels } from './api';
@@ -42,7 +43,8 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
   const keyChanged = !wizard && state.character && (
     ['name', 'age', 'style', 'appearance', 'references'] as const
   ).some(key => JSON.stringify(state.character?.[key]) !== JSON.stringify(form[key]));
-  const avatarChanged = advanced && saved && advanced.avatar_reference_id !== saved.avatar_reference_id;
+  const avatarChanged = advanced && saved && (advanced.avatar_reference_id !== saved.avatar_reference_id ||
+    advanced.portrait_reference_id !== saved.portrait_reference_id);
   const confirmChange = (wizard && !!state.character) || keyChanged || avatarChanged;
   const dirty = !wizard && (
     JSON.stringify(form) !== JSON.stringify(state.character) || JSON.stringify(advanced) !== JSON.stringify(saved)
@@ -85,7 +87,7 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
     finally { setPending(false); }
   }
 
-  async function upload(files: FileList) {
+  async function upload(files: File[]) {
     if (!consent || files.length + state.references.length > 10) {
       setError('Подтвердите право использования и выберите до 10 изображений.');
       return;
@@ -108,6 +110,12 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
   }
 
   function validate() {
+    const outfits=advanced?.outfits || [];
+    if(outfits.some(o=>!o.name.trim()||!o.description.trim()) ||
+      new Set(outfits.map(o=>o.name.trim().toLowerCase())).size!==outfits.length) {
+      setError('На вкладке «Внешность» заполните описание и уникальное название каждого комплекта.');
+      return false;
+    }
     if (!form.name.trim() || (wizard && !form.greeting.trim()) || !Number.isInteger(form.age) || form.age < 18 || form.age > 120) {
       setError('Укажите имя, возраст от 18 до 120 лет и приветствие.');
       return false;
@@ -151,6 +159,7 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
           if (window.confirm('Удалить локальный референс?')) void handle(async () => {
             await request('/references/' + ref.id, 'DELETE');
             update({ references: form.references.filter(id => id !== ref.id) });
+            if (advanced?.portrait_reference_id === ref.id) updateAdvanced({ portrait_reference_id: null });
             if (advanced?.avatar_reference_id === ref.id) updateAdvanced({ avatar_reference_id: null });
             await refresh();
           });
@@ -158,7 +167,7 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
       </div>)}
       <label className="upload"><ImagePlus size={24} /><span>Добавить фото</span>
         <input aria-label="Добавить фото" type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={!consent || pending}
-          onChange={event => { if (event.target.files?.length) void upload(event.target.files); event.target.value = ''; }} />
+          onChange={event => { if (event.target.files?.length) void upload(Array.from(event.target.files)); event.target.value = ''; }} />
       </label>
     </div>
   </section>;
@@ -196,6 +205,7 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
             appearance_prompt: form.appearance, visual_style_prompt: form.style, interests: form.interests,
             personality: form.personality, speech: form.speech, relationship: form.relationship, traits: form.traits,
             reference_ids: form.references,
+            portrait_reference_id: form.references.includes(advanced.portrait_reference_id ?? '') ? advanced.portrait_reference_id : null,
             avatar_reference_id: form.references.includes(advanced.avatar_reference_id ?? '') ? advanced.avatar_reference_id : null,
           });
           const next = await refresh();
@@ -246,18 +256,31 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
       {!wizard && advanced && tab === 'Внешность' && <>
         <section className="surface form-section">
           <div className="avatar-editor">
-            <img src={portrait({ ...form, avatar_reference_id: advanced.avatar_reference_id })} alt="Аватар персонажа" />
+            <img src={portrait({ ...form, portrait_reference_id: advanced.portrait_reference_id, avatar_reference_id: advanced.avatar_reference_id })} alt="Аватар персонажа" />
             <label>Аватар<select value={advanced.avatar_reference_id ?? ''} onChange={event => updateAdvanced({ avatar_reference_id: event.target.value || null })}>
               <option value="">По умолчанию</option>
               {form.references.map((id, index) => <option key={id} value={id}>Референс {index + 1}</option>)}
             </select></label>
           </div>
+          <div className="avatar-editor">
+            {advanced.portrait_reference_id && form.references.includes(advanced.portrait_reference_id) &&
+              <img src={API+'/references/'+advanced.portrait_reference_id} alt="Портрет для генерации"/>}
+            <label>Основной портрет<select value={form.references.includes(advanced.portrait_reference_id || '') ? advanced.portrait_reference_id! : ''}
+              onChange={event=>updateAdvanced({portrait_reference_id:event.target.value||null,
+                avatar_reference_id: advanced.avatar_reference_id || (!advanced.portrait_reference_id && saved?.reference_ids[0]) || null})}>
+              <option value="">Не выбран</option>
+              {form.references.map((id,index)=><option key={id} value={id}>Референс {index+1}</option>)}
+            </select></label>
+          </div>
+          <small className="muted">Добавьте фото ниже или выберите кадр в Галерее. Портрет можно подключить вручную в Студии для SDXL.</small>
           {describe}
+          <small className="muted">Опишите постоянные черты лица, волосы и телосложение. Одежду можно сохранить отдельно в комплектах.</small>
           <label>Внешность · Appearance Prompt<textarea rows={5} maxLength={4000} value={form.appearance} onChange={event => update({ appearance: event.target.value })} /></label>
           <label>Visual Style Prompt<textarea rows={4} maxLength={4000} value={form.style} onChange={event => update({ style: event.target.value })} /></label>
           {!!advanced.reference_images.length && <p className="muted fine">Пути из JSON: {advanced.reference_images.join(', ')}. Для предпросмотра добавьте фото ниже.</p>}
         </section>
         {references}
+        <Outfits items={advanced.outfits || []} set={outfits=>updateAdvanced({outfits})}/>
       </>}
       {!wizard && advanced && tab === 'Модели' && (catalog ? <ModelFields persona={advanced} catalog={catalog} update={updateAdvanced} />
         : <p className={catalogError ? 'error' : 'muted'}>{catalogError || 'Загрузка реестра моделей…'}</p>)}

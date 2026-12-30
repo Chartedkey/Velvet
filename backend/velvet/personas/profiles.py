@@ -18,6 +18,7 @@ def legacy_profile(persona):
         **values, "id": "active", "persona_id": persona.id, "greeting": persona.greeting or "",
         "appearance": persona.appearance_prompt, "style": persona.visual_style_prompt,
         "references": references, "avatar_reference_id": persona.avatar_reference_id,
+        **({"portrait_reference_id": persona.portrait_reference_id} if persona.portrait_reference_id else {}),
         "version": persona.version, "demo": persona.demo,
     }
 
@@ -55,4 +56,5 @@ def local_copy(persona, *, name=None):
     return Persona.model_validate({
         **persona.model_dump(), "id": uuid4().hex, "name": name or persona.name,
         "version": 1, "demo": False, "reference_ids": [], "avatar_reference_id": None,
+        "portrait_reference_id": None,
     })

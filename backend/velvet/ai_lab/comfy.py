@@ -57,23 +57,24 @@ class ImageTest(StrictModel):
         return self
 
 
-def picture_path(storage, key):
+def picture_path(storage, key, *, studio=False):
     if not re.fullmatch("[0-9a-f]{32}", key):
         raise EngineError("Неизвестный результат.")
-    path = storage.root / "Tests" / "Images" / (key + ".png")
+    folder = "Media/Studio" if studio else "Tests/Images"
+    path = storage.root / folder / (key + ".png")
     if path.resolve() != path or path.is_symlink():
-        raise EngineError("Папка тестов или файл перенаправлены.")
+        raise EngineError("Папка изображений или файл перенаправлены.")
     return path
 
 
-def prepare_disk(storage, key):
-    path = picture_path(storage, key)
+def prepare_disk(storage, key, *, studio=False):
+    path = picture_path(storage, key, studio=studio)
     managed_dir(path.parent.parent, storage.root)
     managed_dir(path.parent, storage.root)
     check_space(path.parent, IMAGE_LIMIT)
 
 
-def store_png(storage, key, data, size):
+def store_png(storage, key, data, size, *, studio=False):
     with Image.open(io.BytesIO(data), formats=["PNG"]) as source:
         if source.size != size or source.n_frames != 1:
             raise EngineError("ComfyUI вернул изображение неожиданного размера.")
@@ -81,7 +82,7 @@ def store_png(storage, key, data, size):
         clean.info.clear()
         buf = io.BytesIO()
         clean.save(buf, format="PNG")
-    with picture_path(storage, key).open("xb") as file:
+    with picture_path(storage, key, studio=studio).open("xb") as file:
         file.write(buf.getvalue())
 
 
@@ -363,7 +364,8 @@ class ImageRun:
     async def run(self):
         job, body, storage = self.job, self.body, self.manager.storage
         settings = body.detail
-        await asyncio.to_thread(prepare_disk, storage, job["id"])
+        studio = job.get("studio", False)
+        await asyncio.to_thread(prepare_disk, storage, job["id"], studio=studio)
         if settings and settings.scene:
             job["phase"] = "preparing_patch"
             patch = await asyncio.to_thread(detail.prepare, settings.scene.data, settings)
@@ -375,7 +377,7 @@ class ImageRun:
             if not data or self.cancel.is_set():
                 return
             key = uuid4().hex if settings else job["id"]
-            await asyncio.to_thread(store_png, storage, key, data, size)
+            await asyncio.to_thread(store_png, storage, key, data, size, studio=studio)
             if not settings:
                 job["image"] = key + ".png"
                 return
@@ -395,7 +397,7 @@ class ImageRun:
             job["phase"] = "preparing_patch"
             patch = await asyncio.to_thread(detail.prepare, data, settings, size, detected=crop)
             job["detected_crop"] = patch.crop.model_dump()
-            await asyncio.to_thread(prepare_disk, storage, job["id"])
+            await asyncio.to_thread(prepare_disk, storage, job["id"], studio=studio)
         if self.cancel.is_set():
             return
         # The next graph has its own queue identity, guard and confirmed unload.
@@ -408,7 +410,7 @@ class ImageRun:
             job["phase"] = "compositing"
             merged = await asyncio.to_thread(patch.composite, data)
             if not self.cancel.is_set():
-                await asyncio.to_thread(store_png, storage, job["id"], merged, patch.scene.size)
+                await asyncio.to_thread(store_png, storage, job["id"], merged, patch.scene.size, studio=studio)
                 job["image"] = job["id"] + ".png"
 
     async def render(self, patch=None):

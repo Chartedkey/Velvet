@@ -8,7 +8,7 @@ import { API, dateLabel, emptyImage, portrait, readDraft, request } from './api'
 import type { ImageParams, Job, Settings, State } from './api';
 import { CharacterEditor } from './character';
 import { activeJob, EmptyCharacter, Gallery, MemoryView, Modal, SettingsView, Studio } from './views';
-import { LabView, MonitorPanel, useLab } from './lab';
+import { LabView, MonitorPanel, StudioView, useLab } from './lab';
 import './style.css';
 import './lab.css';
 
@@ -52,6 +52,8 @@ function App() {
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState(false);
   const [mobilePanel, setMobilePanel] = useState(false);
+  const [imageSettings, setImageSettings] = useState(0);
+  const [demoReplay, setDemoReplay] = useState(false);
   const [imageDialog, setImageDialog] = useState(false);
   const [image, setImage] = useState<ImageParams>(emptyImage);
   const [draft, setDraft] = useState(() => readDraft('velvet-chat-draft', ''));
@@ -127,7 +129,7 @@ function App() {
   const streamText = chatJob?.text;
   useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }); }, [messages, streamText, page]);
 
-  function go(destination: Page) { setPage(destination); setMenu(false); }
+  function go(destination: Page) { setPage(destination); setMenu(false); setDemoReplay(false); }
   function changeDraft(next: string) {
     if (next !== draft) sendId.current = null;
     setDraft(next);
@@ -182,7 +184,8 @@ function App() {
     void mutate('/settings', 'PUT', { profile: settings.profile, hardware: settings.hardware, panel: settings.panel });
   }
 
-  const lab = useLab(!!state, page === 'lab');
+  const lab = useLab(!!state, page === 'lab' || page === 'studio');
+  const studio = page === 'studio' && !demoReplay && lab.snapshot?.enabled !== false;
   const character = state?.character;
   const narrow = window.matchMedia('(max-width: 480px)').matches;
   const panelOpen = narrow ? mobilePanel : !!state?.settings.panel;
@@ -212,7 +215,7 @@ function App() {
           onClick={() => go(key)}><Icon size={19} strokeWidth={1.7} />{label}</button>)}</nav>
       <div className="sidebar-bottom">
         <MonitorPanel lab={lab} open={() => go('lab')} />
-        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>Чат и студия · демо</small></div></div>
+        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>{lab.snapshot?.enabled ? 'Студия · ComfyUI' : 'Чат и студия · демо'}</small></div></div>
         <button className="sidebar-profile" onClick={() => go(character ? 'profile' : 'settings')}>
           <span className="avatar">{character ? <img src={portrait(character)} alt="" /> : <UserRound size={17} />}</span>
           <span><strong>{character?.name ?? 'Velvet'}</strong><small>{character ? 'Ваш персонаж' : 'Настройки приложения'}</small></span><ChevronDown size={14} />
@@ -223,7 +226,7 @@ function App() {
       <header className="topbar">
         <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
         <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
-        <span className="pill top-pill"><Sparkles size={13} /> {page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
+        <span className="pill top-pill"><Sparkles size={13} /> {studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
         {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
           onClick={togglePanel}><PanelRight size={19} /></button>}
       </header>
@@ -233,7 +236,10 @@ function App() {
         <button className="icon-btn" aria-label="Закрыть уведомление" onClick={() => { setError(''); setNotice(''); }}><X size={17} /></button>
       </div>}
       {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
-      {state && <LabView visible={page === 'lab'} lab={lab} settings={() => go('settings')} />}
+      {state && <LabView imageSettings={imageSettings} visible={page === 'lab'} lab={lab} settings={() => go('settings')} />}
+      {state && <StudioView lab={lab} visible={studio} configure={() => {
+        setImageSettings(n => n + 1); go('lab');
+      }} />}
       {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
       {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor
         vision={{enabled: !!lab.snapshot?.enabled, selected: lab.snapshot?.enabled ? lab.snapshot.preferences.selection : null, refresh: lab.refresh}}
@@ -246,7 +252,7 @@ function App() {
           go('chat');
         }} />}
       {state && page === 'gallery' && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
-        replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); }} />}
+        replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); setDemoReplay(true); }} />}
       {state && page === 'settings' && <SettingsView state={state} save={updateSettings} reset={() => {
         void mutate('/state', 'DELETE').then(ok => {
           if (!ok) return;
@@ -262,9 +268,9 @@ function App() {
           go('welcome');
         });
       }} />}
-      {state && !character && ['chat', 'profile', 'studio', 'memory'].includes(page) && <EmptyCharacter onStart={() => go('welcome')} />}
+      {state && !character && !studio && ['chat', 'profile', 'studio', 'memory'].includes(page) && <EmptyCharacter onStart={() => go('welcome')} />}
       {state && character && page === 'memory' && <MemoryView state={state} mutate={mutate} />}
-      {state && character && page === 'studio' && !imageDialog && imageForm}
+      {state && character && page === 'studio' && !studio && !imageDialog && imageForm}
       {state && character && page === 'chat' && <div className={'chat-layout' + (panelOpen ? '' : ' collapsed')}>
         <main className="chat">
           <div className="chat-head">

@@ -41,7 +41,7 @@ class Jobs:
         self.cancels = {}
         self.test_tasks = {}
 
-    def submit_test(self, body):
+    def submit_test(self, body, *, studio=False):
         if not self.resources:
             raise EngineError("Тест доступен в установленном Velvet для Windows.")
         if self.resources.state == "blocked":
@@ -62,6 +62,8 @@ class Jobs:
             "status": "queued", "phase": "queued", "text": "",
             "error": None, "metrics": {}, "created": time.monotonic(),
         }
+        if studio:
+            job["studio"] = True
         cancel = self.cancels[key] = asyncio.Event()
         task = asyncio.create_task(self.run_test(job, body, cancel))
         self.test_tasks[key] = task

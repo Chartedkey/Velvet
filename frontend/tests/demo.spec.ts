@@ -1319,3 +1319,105 @@ test('co-creation from a first message, optional card, cast, undo, private proje
   await expect(btn('Открыть проект')).toHaveCount(0);
   expect(generations).toBe(0);
 });
+
+test('studio uses local models without an active chat and preserves the exact request for replay', async ({page}) => {
+  const file = 'studio.safetensors';
+  const model = 'demo:7b';
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  let saved = false;
+  let cancelled = false;
+  const posts: {params: {seed:number; positive:string}; allow_ram:boolean}[] = [];
+  const number = {type:'int',min:0,max:9007199254740991,step:1};
+  await page.route('**/api/v1/lab', route => route.fulfill({ json: {
+    enabled:true, preferences:{selection:model}, state:'idle', owned:{}, gpu:{source:'nvml',total:12288,free:10800},
+    queue:posts.length===3 && !cancelled ? [{id:'first',phase:'running'},{id:'s3',phase:'queued'}] : [],
+  }}));
+  await page.route('**/api/v1/lab/images', route => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({json:{
+      models:saved ? {studio:{profile:'illustrious',components:{checkpoint:file},defaults:{steps:22},display_name:'Акварель'}} : {},
+      profiles:{illustrious:{label:'SDXL',style:'tags',slots:{checkpoint:'Checkpoints'},
+        defaults:{width:832,height:1216,steps:26,seed:0,negative:'',cfg:4.5}}},
+      groups:[{directory:'Checkpoints',files:[{name:file,bytes:1024}]}],
+      constraints:{width:number,height:number,steps:number,seed:number,cfg:{...number,type:'float'}},
+    }});
+  });
+  await page.route('**/api/v1/lab/prompt-history', route => route.fulfill({json:{enabled:false,prompts:[]}}));
+  await page.route('**/api/v1/lab/appearances', route => route.fulfill({json:{
+    items:[{id:'one',name:'Персонаж из библиотеки',appearance:'Рыжие волосы'}]}}));
+  await page.route('**/api/v1/lab/prompt', route => {
+    expect(route.request().postDataJSON()).toMatchObject({model,appearance:'Рыжие волосы',art:'cinematic',scene:'Прогулка по набережной'});
+    return route.fulfill({json:{id:'draft'}});
+  });
+  await page.route('**/api/v1/studio/images', route => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:'s'+posts.length}});
+  });
+  await page.route('**/api/v1/studio/images/*', route => route.fulfill({path:'public/portrait.webp'}));
+  await page.route('**/api/v1/lab/jobs/*', route => route.fulfill({json:{}}));
+  await page.route('**/api/v1/lab/jobs/s3', route => {
+    const status=cancelled?'cancelled':'queued';
+    return route.fulfill({json:{id:'s3',status,phase:status,metrics:{}}});
+  });
+  await page.route('**/api/v1/lab/jobs/s3/cancel', route => {
+    cancelled=true;
+    return route.fulfill({json:{}});
+  });
+  await page.route('**/api/v1/lab/jobs/*/events', route => {
+    const id=route.request().url().split('/').at(-2);
+    const status=id==='s3' ? (cancelled?'cancelled':'queued') : 'completed';
+    const extra=id==='draft' ? {draft:{positive:'riverside walk'}} : status==='completed' ? {image:id+'.png'} : {};
+    return route.fulfill({contentType:'text/event-stream',
+      body:'retry: 200\ndata: '+JSON.stringify({id,status,phase:status,metrics:{},...extra})+'\n\n'});
+  });
+  await reset(page);
+  await nav(page,'Студия');
+  const studio=page.locator('.studio');
+  const button=(name:string)=>studio.getByRole('button',{name,exact:true});
+  await expect(button('Создать изображение')).toBeDisabled();
+  await button('Открыть «Тестирование ИИ»').click();
+  await expect(page.getByRole('button',{name:'Добавить модель',exact:true})).toBeVisible();
+  saved=true;
+  await nav(page,'Студия');
+  await expect(studio.getByLabel('Модель изображения')).toHaveValue('studio');
+  await expect(studio.getByLabel('Шаги')).toHaveCount(0);
+  await button('Горизонталь').click();
+  await button('Создать вместе').click();
+  await expect(button('Добавить персонажа из библиотеки')).toBeVisible();
+  await button('Быстро').click();
+  await button('Выбрать персонажа').click();
+  await page.getByLabel('Персонаж для сцены').selectOption('one');
+  await page.getByRole('button',{name:'Подставить внешность'}).click();
+  await studio.getByLabel('Описание на русском языке').fill('Прогулка по набережной');
+  await studio.getByLabel('Художественный стиль').selectOption('cinematic');
+  await page.screenshot({path:'../docs/screenshots/local-studio.png',animations:'disabled'});
+  await button('Подготовить промт').click();
+  await button('Перенести в поля промта').click();
+  await button('Создать изображение').click();
+  await expect(studio.getByAltText('Результат генерации')).toHaveAttribute('src','/api/v1/studio/images/s1');
+  expect(posts[0]).toMatchObject({allow_ram:false,params:{width:1216,height:832,positive:'riverside walk',steps:22}});
+  expect(Number.isInteger(posts[0].params.seed)).toBeTruthy();
+  await button('Расширенный').click();
+  await expect(studio.getByText('Добавить референс',{exact:true})).toBeVisible();
+  await studio.getByLabel('Шаги',{exact:true}).fill('30');
+  await studio.getByLabel('Помощник промтов').uncheck();
+  await studio.getByLabel('Промт · теги').fill('different');
+  await button('Повторить с теми же параметрами').click();
+  await expect(studio.getByAltText('Результат генерации')).toHaveAttribute('src','/api/v1/studio/images/s2');
+  expect(posts[1]).toEqual(posts[0]);
+  await button('Скрыть результат и оставить PNG на диске').click();
+  await expect(studio.getByAltText('Результат генерации')).toHaveCount(0);
+  await button('Простой').click();
+  await button('Создать изображение').click();
+  await expect(studio.getByText('Место в очереди · 2')).toBeVisible();
+  await nav(page,'Тестирование ИИ');
+  await nav(page,'Студия');
+  await button('Остановить генерацию').click();
+  await expect(studio.getByText('Генерация остановлена')).toBeVisible();
+  expect(posts[2]).toMatchObject({params:{steps:30,positive:'different'}});
+  await page.setViewportSize({width:390,height:844});
+  await button('Расширенный').click();
+  expect(await studio.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+  expect(errors).toEqual([]);
+});

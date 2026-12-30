@@ -7,6 +7,9 @@ import { ModelSelect, useRun } from './labTools';
 import type { PromptText, useArchive } from './promptLibrary';
 import type { Run } from './labTools';
 
+const modes: Record<string, string> = {
+  adapt: 'Адаптация под модель', translate: 'Строгий перевод', improve: 'Улучшение · свет, ракурс и детали', creative: 'Свободная интерпретация',
+};
 const styles: Record<string, string> = {
   auto: 'Авто · из описания', photo: 'Фотореализм', cinematic: 'Кинематографичный', anime: 'Аниме',
   digital: 'Цифровая иллюстрация', cartoon: 'Мультяшный', semi: 'Полуреализм', custom: 'Свой стиль',
@@ -20,8 +23,8 @@ type Version = {
 };
 type Response = Run & { draft?: Draft; proposal?: Proposal; metrics?: {continuations?: number} };
 
-export function usePrompt(refresh: () => void, profile: string, style: string, signature: string, archive:ReturnType<typeof useArchive>) {
-  const [mode, setMode] = useState('original');
+export function usePrompt(refresh: () => void, profile: string, style: string, signature: string, archive:ReturnType<typeof useArchive>, studio=false) {
+  const [mode, setMode] = useState(studio ? 'adapt' : 'original');
   const [art, setArt] = useState('auto');
   const [custom, setCustom] = useState('');
   const [appearance, setAppearance] = useState('');
@@ -199,8 +202,8 @@ function EditDraft({draft, disabled, save}: {draft: Draft; disabled: boolean; sa
   </>;
 }
 
-export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, save }: {
-  helper: ReturnType<typeof usePrompt>; disabled: boolean; selected?: string | null; canNegate: boolean;
+export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, save, simple }: {
+  simple?: boolean; helper: ReturnType<typeof usePrompt>; disabled: boolean; selected?: string | null; canNegate: boolean;
   save: (text: PromptText) => void; apply: (draft: Draft) => void;
 }) {
   const { run } = h;
@@ -210,18 +213,17 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
   const available = configured && !!h.scene.trim();
   const pending = h.dialog.open && (!!h.dialog.candidate || !!h.dialog.message.trim());
   const format=<>
+      {!simple && <>
       <label>Режим обработки<select value={h.mode} disabled={disabled} onChange={e => h.setMode(e.target.value)}>
-      <option value="adapt">Адаптация под модель</option>
-      <option value="translate">Строгий перевод</option>
-      <option value="improve">Улучшение · свет, ракурс и детали</option>
-      <option value="creative">Свободная интерпретация</option>
+        {Object.entries(modes).map(([id,label]) => <option value={id} key={id}>{label}</option>)}
       </select></label>
+      <small className="muted">Степень творческой свободы задаёт режим обработки. Выбранный стиль имеет приоритет над стилем в тексте.</small>
+      </>}
       <label>Художественный стиль<select value={h.art} disabled={disabled} onChange={e => h.setArt(e.target.value)}>
         {Object.entries(styles).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
       </select></label>
       {h.art === 'custom' && <label>Свой стиль<input maxLength={180} value={h.custom} disabled={disabled}
         placeholder="Например, акварель на фактурной бумаге" onChange={e => h.setCustom(e.target.value)}/></label>}
-      <small className="muted">Степень творческой свободы задаёт режим обработки. Выбранный стиль имеет приоритет над стилем в тексте.</small>
   </>;
   return <>
     <label className="check"><input type="checkbox" checked={h.mode !== 'original'} disabled={disabled}
@@ -244,14 +246,14 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
           <button type="button" className="text-button" disabled={disabled||!h.canUndo} onClick={h.undo}>Вернуться на шаг</button>
         </div>
       </>}
-      {h.together ? <details className="scene-projects" open={h.art==='custom'&&!h.custom.trim()?true:undefined}>
+      {h.together && !simple ? <details className="scene-projects" open={h.art==='custom'&&!h.custom.trim()?true:undefined}>
         <summary>Подготовка промта · {styles[h.art]}</summary>
         <div className="scene-plan">{format}</div>
       </details> : format}
-      {!h.together && <><AppearanceLibrary disabled={disabled} current={h.appearance} apply={h.setAppearance}/>
-      <label>Внешность персонажа · необязательно<textarea rows={2} maxLength={800}
+      {!h.together && <><AppearanceLibrary label={simple?'Выбрать персонажа':undefined} disabled={disabled} current={h.appearance} apply={h.setAppearance}/>
+      {(!simple || h.appearance) && <label>Внешность персонажа · необязательно<textarea rows={2} maxLength={800}
         value={h.appearance} disabled={disabled} placeholder="Постоянные черты для следующих сцен в этой сессии"
-        onChange={e => h.setAppearance(e.target.value)}/></label></>}
+        onChange={e => h.setAppearance(e.target.value)}/></label>}</>}
       <label>Описание на русском языке<textarea rows={3} maxLength={4096} value={h.scene} disabled={disabled}
         placeholder={h.together?'Например, хочу картину про пару на прогулке в Париже':'Например, домик среди заснеженных сосен на рассвете'} onChange={e => h.setScene(e.target.value)}/></label>
       <div className="reference-actions">
@@ -261,19 +263,21 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
           h.archive.enabled===false ? 'История отключена' : 'Проверяем историю…'} · Мои промты → История описаний</small>
       </div>
       {h.archive.error && <small role="alert">История недоступна. {h.archive.error}</small>}
+      {simple && !h.model && <small className="muted">Обновите список Ollama и выберите помощника. Для готового промта отключите помощника.</small>}
+      {simple && h.mode !== 'adapt' && <small>Режим обработки · {modes[h.mode]}</small>}
       <ModelSelect value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
       {h.together && <ScenePlan plan={h.plan} set={h.setPlan} disabled={disabled||!!h.dialog.candidate}/>}
       {h.together && h.dialog.candidate && <small className="muted">Примите или отклоните предложение, чтобы изменить персонажей и карточку.</small>}
-      <label className="check"><input type="checkbox" checked={h.auto} disabled={disabled}
-        onChange={e=>h.setAuto(e.target.checked)}/>При обрыве по лимиту запросить более короткий вариант · до двух повторов</label>
+      {(!simple || h.auto) && <label className="check"><input type="checkbox" checked={h.auto} disabled={disabled}
+        onChange={e=>h.setAuto(e.target.checked)}/>При обрыве по лимиту запросить более короткий вариант · до двух повторов</label>}
       {!!run.result?.metrics?.continuations && <small role="status">Повторов из-за лимита · {run.result.metrics.continuations}</small>}
       {h.dialog.open && <SceneDiscussion clearUndo={h.clearUndo} dialog={h.dialog} disabled={disabled} available={available || (configured && h.together && !!h.dialog.message.trim())} ask={h.ask}/>}
-      {h.canWeight && <div>
+      {h.canWeight && (!simple || h.weights) && <div>
         <label className="check"><input type="checkbox" checked={h.weights} disabled={disabled}
           onChange={e => h.setEmphasis(e.target.checked)}/>Усилить важные детали</label>
         <small className="muted">Теги SDXL · отметьте приоритет словом «обязательно». До трёх акцентов, например (blue dress:1.25).</small>
       </div>}
-      {canNegate && <label className="check"><input type="checkbox" checked={h.negative} disabled={disabled}
+      {canNegate && (!simple || h.negative) && <label className="check"><input type="checkbox" checked={h.negative} disabled={disabled}
         onChange={e => h.setNegative(e.target.checked)}/>Подготовить негативный промт</label>}
       {run.active && <small role="status">{run.result?.phase === 'comfy_stop' ? 'Останавливаем ComfyUI…'
         : run.result?.phase === 'waiting_vram' ? 'Проверяем свободную видеопамять…'

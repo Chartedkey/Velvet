@@ -49,6 +49,7 @@ def lab(tmp_path, monkeypatch):
             if self.path == "/api/tags":
                 return self.send({"models": getattr(s, "tags", [item])})
             assert self.path == "/api/ps"
+            item.update(getattr(s, "placement", {}))
             self.send({"models": [item] if s.loaded else []})
 
         def do_POST(self):

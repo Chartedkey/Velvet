@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Eye } from 'lucide-react';
-import type { Run } from './labTools';
+import { ModelMemory, type Placement, type Run } from './labTools';
 import { chain, type Stage, type Route } from './photoRoutes';
 
 export const stages:Record<string,string>={vision:'Визуальный анализ',interpret:'Осмысление',reply:'Ответ',direct:'Прямой ответ'};
-type Step={stage:Stage;num_ctx?:number;num_predict?:number;think?:boolean;memory_rechecks?:number;reused?:boolean;warm:boolean;total_ms:number;ttft_ms:number;load_ms:number;switch_ms?:number;release_ms?:number;peak_vram:number;peak_ram:number;limited?:boolean};
+type Step=Placement & {stage:Stage;num_ctx?:number;num_predict?:number;think?:boolean;memory_rechecks?:number;reused?:boolean;warm:boolean;total_ms:number;ttft_ms:number;load_ms:number;switch_ms?:number;release_ms?:number;peak_vram:number;peak_ram:number;limited?:boolean};
 type Answer={route:number;text:string;positive?:string;steps:Step[];observation:string;summary:string;total_ms:number};
 export type Series=Run & {answers?:Answer[];shared_metrics?:Step;index?:number;count?:number;stage?:Stage;blind?:boolean;route?:number;model?:string;
   progress?:{route:number;stage:Stage;text:string;metrics:Step}[]};
@@ -19,6 +19,7 @@ function Metrics({step:m}:{step:Step}) {
     <small>{m.warm?'Уже в памяти':'Загрузка '+sec(m.load_ms)} · Первый токен {sec(m.ttft_ms)}
       {m.release_ms!=null && ' · Выгрузка '+sec(m.release_ms)}</small>
     {m.switch_ms!=null&&<small>Смена модели с выгрузкой и загрузкой · {sec(m.switch_ms)}</small>}
+    <ModelMemory metrics={m}/>
     <small>Пик VRAM {gib(m.peak_vram)} · RAM {gib(m.peak_ram)}</small></div>;
 }
 

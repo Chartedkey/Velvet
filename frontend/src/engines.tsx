@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { request } from './api';
-import { ProtectionSettings } from './labTools';
+import { OllamaMemory, ProtectionSettings } from './labTools';
 import { OllamaImport } from './ollamaImport';
 import { ModelList } from './engineModels';
 import type { Catalog, Preferences } from './engineModels';
@@ -95,6 +95,8 @@ export function EngineSettings() {
     {status?.enabled === false && <p className="muted">Установка и подключение движков доступны в установленном Velvet для Windows.</p>}
     {status?.enabled && <>
       <p className="muted">Для Студии сохраните модель в разделе «Тестирование ИИ → Изображения». Просмотр моделей не запускает генерацию.</p>
+      {status.preferences && <OllamaMemory ram={status.preferences.ollama_ram} disabled={disabled}
+        save={ollama_ram => void save({ ollama_ram })}/>}
       {status.preferences && <ProtectionSettings policy={status.preferences.protection} disabled={disabled}
         save={protection => void save({ protection })}/>}
       {status.preferences && <div>

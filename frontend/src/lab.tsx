@@ -8,6 +8,7 @@ import { Comparison } from './comparison';
 import { ModelNote } from './modelNote';
 import { ImageLab } from './imageLab';
 import { API, request } from './api';
+import { OllamaMemory } from './labTools';
 import type { Preferences } from './engineModels';
 
 type Snapshot = {
@@ -20,7 +21,7 @@ type Snapshot = {
 };
 type Status = Snapshot | { enabled: false };
 type Metrics = Partial<Record<'ttft_ms' | 'total_ms' | 'load_ms' | 'tokens' | 'prompt_tokens' | 'tokens_s' |
-  'peak_vram' | 'peak_ram' | 'gpu_mib' | 'model_mib' | 'queue_ms' | 'estimated_mib', number>> & { limited?: boolean; continuations?:number; stop_reason?:'stop'|'repeat'|'capacity'|'limit'|'unknown' };
+  'peak_vram' | 'peak_ram' | 'gpu_mib' | 'ram_mib' | 'model_mib' | 'queue_ms' | 'estimated_mib', number>> & { limited?: boolean; continuations?:number; stop_reason?:'stop'|'repeat'|'capacity'|'limit'|'unknown' };
 type Result = { status: string; phase: string; text: string; metrics: Metrics; error?: string };
 type Turn = { role: 'user' | 'assistant'; content: string };
 type Model = { name: string; quantization: string | null; bytes: number | null };
@@ -118,6 +119,8 @@ function Overview({ s, update, busy, recover, cancel }: { s: Snapshot; busy: boo
         <dt>Модель теста</dt><dd>{s.resident || s.preferences.selection || 'Не выбрана'}</dd>
         <dt>Состояние</dt><dd>{s.state === 'idle' && s.loaded ? 'В памяти' : phases[s.state]}</dd>
       </dl>
+      <OllamaMemory ram={s.preferences.ollama_ram} disabled={busy || !!s.queue.length}
+        save={ollama_ram => update({ ollama_ram })} />
       <Timer seconds={s.preferences.keep_alive} disabled={busy} save={keep_alive => update({ keep_alive })} />
       <div className="actions">
         <button className="button subtle small" disabled={busy || !!s.queue.length} onClick={recover}>
@@ -162,7 +165,7 @@ function Stats({ metrics: m }: { metrics: Metrics }) {
     ['Время теста', value(m.total_ms, ' мс')], ['Загрузка', value(m.load_ms, ' мс')],
     ['Токены входа', value(m.prompt_tokens)], ['Токены ответа', value(m.tokens)],
     ['Пик VRAM', gib(m.peak_vram)], ['Пик RAM', gib(m.peak_ram)],
-    ['Модель на GPU', gib(m.gpu_mib)], ['Размер в памяти', gib(m.model_mib)],
+    ['Модель на GPU', gib(m.gpu_mib)], ['В RAM · оценка', gib(m.ram_mib)], ['Размер в памяти', gib(m.model_mib)],
     ['В очереди', value(m.queue_ms, ' мс')], ['Оценка до запуска', gib(m.estimated_mib)]];
   return <section className="surface form-section lab-stats">
     <h2><Gauge size={18} /> Последний тест</h2>

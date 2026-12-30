@@ -6,7 +6,7 @@ import { ModelNote } from './modelNote';
 
 type Answer = { name:string; text:string; metrics:{
   warm?:boolean; ttft_ms?:number; load_ms?:number; total_ms?:number; tokens_s?:number;
-  peak_vram?:number; peak_ram?:number; limited?:boolean;
+  gpu_mib?:number; ram_mib?:number; peak_vram?:number; peak_ram?:number; limited?:boolean;
 } };
 type Series = Run & {blind:boolean; answers?:Answer[]; index?:number; count?:number};
 const memory = (n?:number) => n==null ? '—' : (n/1024).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ГиБ';
@@ -18,6 +18,8 @@ function Measurements({metrics:m}:{metrics:Answer['metrics']}) {
     <dt>Первый токен</dt><dd>{ms(m.ttft_ms)}</dd>
     <dt>Токенов в секунду</dt><dd>{m.tokens_s?.toLocaleString('ru-RU')??'—'}</dd>
     <dt>Всего с выгрузкой</dt><dd>{ms(m.total_ms)}</dd>
+    <dt>Модель на GPU</dt><dd>{memory(m.gpu_mib)}</dd>
+    <dt>В RAM · оценка</dt><dd>{memory(m.ram_mib)}</dd>
     <dt>Пик VRAM</dt><dd>{memory(m.peak_vram)}</dd>
     <dt>Пик RAM</dt><dd>{memory(m.peak_ram)}</dd>
   </dl>;

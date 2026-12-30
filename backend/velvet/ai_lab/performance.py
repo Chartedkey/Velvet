@@ -13,6 +13,7 @@ from .image_graphs import Binding, address, build, library
 from .ollama import MemoryLimit, Options, TextRequest, Turn
 
 METRICS = {
+    "gpu_layers", "gpu_mib", "model_mib", "ram_mib",
     "scene_ms", "detect_ms", "detail_ms", "peak_scene_vram", "peak_detail_vram",
     "critical_first", "peak_face", "peak_encode", "peak_sample", "peak_decode",
     "queue_ms", "load_ms", "ttft_ms", "tokens_s", "tokens", "prompt_tokens", "estimated_mib",

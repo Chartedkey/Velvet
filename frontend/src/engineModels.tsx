@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 export interface Preferences {
   protection?: import('./labTools').Policy;
+  ollama_ram?: boolean;
   auto_start: boolean;
   stop_comfy_for_prompt?: boolean;
   monitor: boolean;

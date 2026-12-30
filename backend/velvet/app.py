@@ -19,12 +19,13 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from . import ollama_import
-from .ai_lab import image_graphs, model_inspector, model_notes, projects, prompts
+from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.comparison import Comparison
 from .ai_lab.performance import Benchmark
-from .ai_lab.comfy import ImageTest, picture_path
+from .ai_lab.comfy import ImageTest
+from .ai_lab.gallery import picture_path
 from .ai_lab.config import user_root, write_json
 from .ai_lab.ollama import TextRequest
 from .ai_lab.presets import Presets
@@ -759,6 +760,42 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             return model_notes.library(image_manager().storage, body, text_models=True)
         except EngineError as error:
             fail("model_notes", str(error), 409)
+
+    def gallery_call(operation, *args, **kwargs):
+        try:
+            return operation(image_manager().storage, *args, **kwargs)
+        except EngineError as error:
+            fail("gallery", str(error), 409)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            fail("gallery", "Проверьте PNG, доступ к папке Галереи и место на диске.", 409)
+
+    @app.get(prefix + "/gallery")
+    def gallery_list(tests: bool = False):
+        return gallery_call(gallery.listing, tests)
+
+    @app.get(prefix + "/gallery/{key}/thumbnail")
+    def gallery_thumbnail(key: str, tests: bool = False):
+        path = gallery_call(picture_path, key, studio=not tests)
+        try:
+            return Response(gallery.image_bytes(path, thumbnail=True), media_type="image/jpeg")
+        except (EngineError, OSError, ValueError, Image.DecompressionBombError):
+            fail("gallery", "Предпросмотр недоступен.", 404)
+
+    @app.post(prefix + "/gallery/import/{key}")
+    def import_test_image(key: str):
+        return gallery_call(gallery.import_test, key)
+
+    @app.get(prefix + "/gallery/{key}")
+    def gallery_detail(key: str):
+        return gallery_call(gallery.item, key)
+
+    @app.patch(prefix + "/gallery/{key}")
+    def gallery_edit(key: str, body: gallery.Edit):
+        return gallery_call(gallery.item, key, edit=body)
+
+    @app.delete(prefix + "/gallery/{key}")
+    def gallery_delete(key: str):
+        return gallery_call(gallery.item, key, delete=True)
 
     @app.get(prefix + "/lab/images")
     def image_settings():

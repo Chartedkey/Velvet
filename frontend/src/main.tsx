@@ -10,6 +10,7 @@ import { CharacterEditor } from './character';
 import { activeJob, EmptyCharacter, Gallery, MemoryView, Modal, SettingsView, Studio } from './views';
 import { LabView, MonitorPanel, StudioView, useLab } from './lab';
 import './style.css';
+import { LocalGallery, type Restore } from './gallery';
 import './lab.css';
 
 // Do not transmit error text, stack traces, component props or URLs.
@@ -53,6 +54,7 @@ function App() {
   const [menu, setMenu] = useState(false);
   const [mobilePanel, setMobilePanel] = useState(false);
   const [imageSettings, setImageSettings] = useState(0);
+  const [restore, setRestore] = useState<Restore>();
   const [demoReplay, setDemoReplay] = useState(false);
   const [imageDialog, setImageDialog] = useState(false);
   const [image, setImage] = useState<ImageParams>(emptyImage);
@@ -198,6 +200,8 @@ function App() {
   const file = (id: string) => state?.media.find(media => media.id === id);
   const latest = state?.messages.at(-1);
   const time = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const demoGallery = state && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
+        replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); setDemoReplay(true); }} />;
   const imageForm = character && <Studio character={character} value={image} setValue={setImage}
     jobs={running} cancel={cancel} inChat={imageDialog} generate={() => {
       void enqueue('/images/jobs', { ...image, in_chat: imageDialog }).then(() => {
@@ -226,7 +230,7 @@ function App() {
       <header className="topbar">
         <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
         <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
-        <span className="pill top-pill"><Sparkles size={13} /> {studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
+        <span className="pill top-pill"><Sparkles size={13} /> {page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
         {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
           onClick={togglePanel}><PanelRight size={19} /></button>}
       </header>
@@ -237,7 +241,7 @@ function App() {
       </div>}
       {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
       {state && <LabView imageSettings={imageSettings} visible={page === 'lab'} lab={lab} settings={() => go('settings')} />}
-      {state && <StudioView lab={lab} visible={studio} configure={() => {
+      {state && <StudioView restore={restore} dismiss={()=>setRestore(undefined)} lab={lab} visible={studio} configure={() => {
         setImageSettings(n => n + 1); go('lab');
       }} />}
       {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
@@ -251,8 +255,9 @@ function App() {
           await refresh();
           go('chat');
         }} />}
-      {state && page === 'gallery' && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
-        replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); setDemoReplay(true); }} />}
+      {state && page === 'gallery' && (lab.snapshot?.enabled ?
+        <LocalGallery demo={demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
+        lab.snapshot ? demoGallery : <p>{lab.issue || 'Открываем Галерею…'}</p>)}
       {state && page === 'settings' && <SettingsView state={state} save={updateSettings} reset={() => {
         void mutate('/state', 'DELETE').then(ok => {
           if (!ok) return;

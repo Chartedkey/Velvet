@@ -1,3 +1,4 @@
+import type { Restore } from './gallery';
 import { useEffect, useRef, useState } from 'react';
 import { Activity, ArrowUp, Check, Copy, Cpu, Database, FlaskConical, Gauge, HardDrive, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
 import { Performance, RunStats } from './performance';
@@ -169,7 +170,7 @@ function Stats({ metrics: m }: { metrics: Metrics }) {
   </section>;
 }
 
-export function StudioView({ lab, visible, configure }: { lab: Lab; visible: boolean; configure: () => void }) {
+export function StudioView({ lab, visible, configure, restore, dismiss }: { restore?: Restore; dismiss: () => void; lab: Lab; visible: boolean; configure: () => void }) {
   const s = lab.snapshot;
   return <main hidden={!visible} className={visible ? 'view-scroll lab studio' : undefined}>
     <div className="lab-inner">
@@ -182,7 +183,7 @@ export function StudioView({ lab, visible, configure }: { lab: Lab; visible: boo
       {s?.enabled && <>
         {s.gpu.source !== 'nvml' && <p className="lab-alert">Нет данных NVML. Проверьте драйвер NVIDIA.</p>}
         {s.state === 'blocked' && <p className="lab-alert">Освободите память и нажмите «Проверить заново» в обзоре «Тестирования ИИ».</p>}
-        <ImageLab visible={visible} studio={{ configure, queue: s.queue }} selectedText={s.preferences.selection}
+        <ImageLab visible={visible} studio={{ configure, restore, dismiss, queue: s.queue }} selectedText={s.preferences.selection}
           blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={lab.refresh}/>
       </>}
     </div>

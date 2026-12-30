@@ -50,7 +50,7 @@ export function Gallery({ media, linked, mutate, replay }: {
   const localDate = (iso: string) => new Date(iso).toLocaleDateString('sv-SE');
   const filtered = media.filter(item => (!favorite || item.favorite) && (!date || localDate(item.created_at) === date)).slice().reverse();
   return <div className="view-scroll">
-    <Heading title="Галерея" subtitle="Демонстрационные иллюстрации и их параметры. Работы локальной Студии хранятся в Media\Studio." />
+    <Heading title="Галерея" subtitle="Демонстрационные иллюстрации и их параметры." />
     <div className="toolbar">
       <button className="button subtle" aria-pressed={favorite} onClick={() => setFavorite(!favorite)}><Heart size={16} /> Избранное</button>
       <label className="inline-field">Дата<input type="date" value={date} onChange={event => setDate(event.target.value)} /></label>

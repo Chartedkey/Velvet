@@ -27,6 +27,11 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   const [mode, setMode] = useState(studio ? 'adapt' : 'original');
   const [art, setArt] = useState('auto');
   const [custom, setCustom] = useState('');
+  // Labels stay in the editor and are never sent to the language model.
+  const labels = useRef(new Map<string,string>());
+  function rememberName(text:string,name:string) {
+    labels.current.set(text,name);
+  }
   const [appearance, setAppearance] = useState('');
   const customArt = art === 'custom' ? custom.trim() : '';
   const [scene, changeScene] = useState('');
@@ -166,7 +171,8 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     run.clear(); changeScene(value); setOriginal(first); setApplied(false);
     setVersions([]); setIndex(0);
   }
-  return { projectEpoch, together, changeMethod, plan, setPlan, snapshot, loadProject, auto,setAuto, newProject,
+  const characters = (together ? plan.cast.map(c=>c.appearance) : [appearance]).map(text=>labels.current.get(text)).filter(Boolean);
+  return { characters, rememberName, projectEpoch, together, changeMethod, plan, setPlan, snapshot, loadProject, auto,setAuto, newProject,
     canUndo:!!undo.length, undo:()=>loadProject(undo[undo.length-1],true),clearUndo:()=>setUndo([]),
     resume, description, archive, art, setArt, custom, setCustom, appearance, setAppearance, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
     canWeight, weights, setEmphasis, dialog, ask, asking, versions, index, current, reset, choose, restore, canRestore, remember,
@@ -250,7 +256,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
         <summary>Подготовка промта · {styles[h.art]}</summary>
         <div className="scene-plan">{format}</div>
       </details> : format}
-      {!h.together && <><AppearanceLibrary label={simple?'Выбрать персонажа':undefined} disabled={disabled} current={h.appearance} apply={h.setAppearance}/>
+      {!h.together && <><AppearanceLibrary label={simple?'Выбрать персонажа':undefined} disabled={disabled} current={h.appearance} apply={(text,name)=>{h.rememberName(text,name);h.setAppearance(text);}}/>
       {(!simple || h.appearance) && <label>Внешность персонажа · необязательно<textarea rows={2} maxLength={800}
         value={h.appearance} disabled={disabled} placeholder="Постоянные черты для следующих сцен в этой сессии"
         onChange={e => h.setAppearance(e.target.value)}/></label>}</>}
@@ -266,7 +272,7 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
       {simple && !h.model && <small className="muted">Обновите список Ollama и выберите помощника. Для готового промта отключите помощника.</small>}
       {simple && h.mode !== 'adapt' && <small>Режим обработки · {modes[h.mode]}</small>}
       <ModelSelect value={h.model} set={name => { run.clear(); h.setModel(name); }} disabled={disabled} selected={selected}/>
-      {h.together && <ScenePlan plan={h.plan} set={h.setPlan} disabled={disabled||!!h.dialog.candidate}/>}
+      {h.together && <ScenePlan remember={h.rememberName} plan={h.plan} set={h.setPlan} disabled={disabled||!!h.dialog.candidate}/>}
       {h.together && h.dialog.candidate && <small className="muted">Примите или отклоните предложение, чтобы изменить персонажей и карточку.</small>}
       {(!simple || h.auto) && <label className="check"><input type="checkbox" checked={h.auto} disabled={disabled}
         onChange={e=>h.setAuto(e.target.checked)}/>При обрыве по лимиту запросить более короткий вариант · до двух повторов</label>}

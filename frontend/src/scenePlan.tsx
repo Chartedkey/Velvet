@@ -25,7 +25,7 @@ type Saved = Project & {title:string;id:string;updated:string;include_dialogue:b
 type Library = {projects:Saved[]};
 const endpoint='/lab/scene-projects';
 
-export function ScenePlan({plan,set,disabled}: {plan:Plan;set:(value:Plan)=>void;disabled:boolean}) {
+export function ScenePlan({plan,set,disabled,remember}: {remember:(text:string,name:string)=>void; plan:Plan;set:(value:Plan)=>void;disabled:boolean}) {
   const {cast,locked,details}=plan;
   function edit(index:number,change:Partial<Plan['cast'][number]>) {
     set({...plan,cast:cast.map((c,i)=>i===index?{...c,...change}:c)});
@@ -67,7 +67,7 @@ export function ScenePlan({plan,set,disabled}: {plan:Plan;set:(value:Plan)=>void
       {!character.appearance.trim() && <small className="lab-alert">Введите внешность или уберите этого персонажа.</small>}
     </div>)}
     {cast.length<4 && <AppearanceLibrary disabled={disabled} current="" label="Добавить персонажа из библиотеки"
-      apply={appearance=>set({...plan,cast:[...cast,{role:'',appearance}]})}/>}
+      apply={(appearance,name)=>{remember(appearance,name);set({...plan,cast:[...cast,{role:'',appearance}]});}}/>}
     {!!cast.length && <small className="muted">До четырёх персонажей. Помощник получит только роль и текст внешности. Анкеты останутся без изменений.</small>}
   </div>;
 }

@@ -1397,6 +1397,7 @@ test('studio uses local models without an active chat and preserves the exact re
   await button('Создать изображение').click();
   await expect(studio.getByAltText('Результат генерации')).toHaveAttribute('src','/api/v1/studio/images/s1');
   expect(posts[0]).toMatchObject({allow_ram:false,params:{width:1216,height:832,positive:'riverside walk',steps:22}});
+  expect(posts[0]).toMatchObject({gallery:{characters:['Персонаж из библиотеки'],scene:'Прогулка по набережной'}});
   expect(Number.isInteger(posts[0].params.seed)).toBeTruthy();
   await button('Расширенный').click();
   await expect(studio.getByText('Добавить референс',{exact:true})).toBeVisible();
@@ -1409,15 +1410,132 @@ test('studio uses local models without an active chat and preserves the exact re
   await button('Скрыть результат и оставить PNG на диске').click();
   await expect(studio.getByAltText('Результат генерации')).toHaveCount(0);
   await button('Простой').click();
+  await studio.getByLabel('Сохранить промт и параметры в Галерее').uncheck();
   await button('Создать изображение').click();
   await expect(studio.getByText('Место в очереди · 2')).toBeVisible();
   await nav(page,'Тестирование ИИ');
   await nav(page,'Студия');
   await button('Остановить генерацию').click();
   await expect(studio.getByText('Генерация остановлена')).toBeVisible();
+  expect(posts[2]).not.toHaveProperty('gallery');
   expect(posts[2]).toMatchObject({params:{steps:30,positive:'different'}});
   await page.setViewportSize({width:390,height:844});
   await button('Расширенный').click();
   expect(await studio.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+  expect(errors).toEqual([]);
+});
+
+test('local gallery filters, compares, imports and restores a frame without automatic generation', async ({page})=>{
+  const errors:string[]=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const file='demo.safetensors';
+  const binding={profile:'illustrious',components:{checkpoint:file},prompt_style:'auto',defaults:{}};
+  const params={positive:'coffee next to a window',negative:'blur',seed:42,width:832,height:1216,steps:24,cfg:5};
+  const recipe={binding,params,scene:'Кофе у окна',memory:'gpu',tiled_vae:false,cpu_encoder:false,bf16:false};
+  const number={type:'int',min:0,max:10000,step:1};
+  let generated=false;
+  await page.route('**/api/v1/lab',route=>route.fulfill({json:{
+    enabled:true,preferences:{},state:'idle',queue:[],owned:{},gpu:{source:'nvml',total:12288,free:10800},
+  }}));
+  await page.route('**/api/v1/lab/images',route=>route.fulfill({json:{
+    models:{preset:{...binding,display_name:'Окно'}},groups:[{directory:'Checkpoints',files:[{name:file,bytes:1024}]}],
+    profiles:{illustrious:{label:'SDXL',style:'tags',slots:{checkpoint:'Checkpoints'},defaults:{...params,steps:30}}},
+    constraints:{width:number,height:number,steps:number,seed:number,cfg:{...number,type:'float'}},
+  }}));
+  await page.route('**/api/v1/lab/prompt-history',route=>route.fulfill({json:{enabled:false,prompts:[]}}));
+  await page.route('**/api/v1/studio/images',route=>{generated=true;return route.fulfill({json:{id:'generation'}});});
+  const created=1798459200;
+  let frames=[
+    {id:'a',title:params.positive,model:'Окно',characters:['Алиса'],seed:42,favorite:false,created},
+    {id:'b',title:'night',model:'Вечер',characters:[],seed:99,favorite:true,created:created-86400},
+    {id:'c',title:'portrait',model:'Портрет',characters:['Соня'],seed:317,favorite:false,created},
+  ];
+  let imported=false;
+  await page.route('**/api/v1/gallery?*',route=>route.fulfill({json:{skipped:0,items:route.request().url().endsWith('true')?
+    [{id:'test',imported,created}]:frames}}));
+  await page.route('**/api/v1/gallery/import/test',route=>{imported=true;return route.fulfill({json:{id:'copy'}});});
+  await page.route('**/api/v1/gallery/*',route=>{
+    const req=route.request(),id=req.url().split('/').pop();
+    if(req.method()==='PATCH')frames=frames.map(f=>f.id===id?{...f,...req.postDataJSON()}:f);
+    if(req.method()==='DELETE')frames=frames.filter(f=>f.id!==id);
+    const saved=id==='c'?{...recipe,binding:{...binding,components:{checkpoint:'missing.safetensors'}}}:id==='b'?{...recipe,reference:'frame',strength:65}:recipe;
+    return route.fulfill({json:{recipe:saved}});
+  });
+  const image=(id:string)=>id==='a'?'scenes/window.svg':id==='b'?'scenes/night.svg':'portrait.webp';
+  await page.route('**/api/v1/gallery/*/thumbnail?*',route=>route.fulfill({path:'public/'+image(route.request().url().split('/').at(-2)!)}));
+  await page.route('**/api/v1/studio/images/*',route=>route.fulfill({path:'public/'+image(route.request().url().split('/').pop()!)}));
+  await reset(page);
+  await nav(page,'Галерея');
+  const area=page.locator('.local-gallery');
+  const button=(name:string)=>area.getByRole('button',{name,exact:true});
+  const cards=area.locator('article');
+  await expect(cards).toHaveCount(3);
+  await expect(cards.first().getByRole('img')).toBeVisible();
+  await page.screenshot({path:'../docs/screenshots/local-gallery.png',animations:'disabled'});
+  await button('Избранное').click();
+  await expect(cards).toHaveCount(1);
+  await button('Сбросить').click();
+  await area.getByRole('combobox',{name:'Персонаж',exact:true}).selectOption('Алиса');
+  await expect(cards).toHaveCount(1);
+  await button('Сбросить').click();
+  await area.getByRole('combobox',{name:'Модель',exact:true}).selectOption('Вечер');
+  await expect(cards).toHaveCount(1);
+  await button('Сбросить').click();
+  await area.getByLabel('Поиск').fill('42');
+  await expect(cards).toHaveCount(1);
+  await button('Сбросить').click();
+  await button('Для сравнения').first().click();
+  await button('Для сравнения').nth(1).click();
+  await button('Сравнить · 2 / 2').click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog.getByRole('img')).toHaveCount(2);
+  await button('На весь экран').click();
+  await expect(dialog).toHaveClass(/expanded/);
+  await page.keyboard.press('Escape');
+  await button('Добавить из тестов').click();
+  await button('Добавить в Галерею').click();
+  await expect(button('Добавлено')).toBeDisabled();
+  await button('Мои работы').click();
+  const open=()=>button('Открыть · '+params.positive).click();
+  await open();
+  await expect(dialog.getByRole('link')).toHaveAttribute('href','/api/v1/studio/images/a');
+  await dialog.getByLabel('Персонажи через запятую').fill('Соня');
+  await button('Сохранить персонажей').click();
+  await expect(cards.first()).toContainText('Соня');
+  await dialog.getByRole('button',{name:'Избранное кадра'}).click();
+  await expect(dialog.getByRole('button',{name:'Избранное кадра'})).toHaveAttribute('aria-pressed','true');
+  await button('Повторить в Студии').click();
+  await page.getByText('Применить параметры',{exact:true}).click();
+  const studio=page.locator('.studio');
+  await expect(studio.getByLabel('Seed',{exact:true})).toHaveValue('42');
+  await expect(studio.getByLabel('Шаги',{exact:true})).toHaveValue('24');
+  await expect(studio.getByLabel('Промт · теги')).toHaveValue(params.positive);
+  await expect(studio.getByLabel('Персонажи для Галереи')).toHaveValue('Соня');
+  await nav(page,'Галерея');
+  await open();
+  await button('Вариация').click();
+  await page.getByText('Применить параметры',{exact:true}).click();
+  await expect(studio.getByLabel('Seed',{exact:true})).toHaveValue('');
+  await nav(page,'Галерея');
+  await button('Открыть · night').click();
+  await button('Повторить в Студии').click();
+  await page.getByText('Применить параметры',{exact:true}).click();
+  await expect(studio.getByRole('button',{name:'Создать изображение'})).toBeDisabled();
+  await studio.getByLabel('Файл референса').setInputFiles('public/portrait.webp');
+  await expect(studio.getByLabel(/Влияние референса/)).toHaveValue('65');
+  await expect(studio.getByRole('button',{name:'Создать изображение'})).toBeEnabled();
+  await nav(page,'Галерея');
+  await button('Открыть · portrait').click();
+  await button('Повторить в Студии').click();
+  await expect(page.getByText('Применить параметры',{exact:true})).toBeDisabled();
+  await page.getByText('Отменить перенос').click();
+  await nav(page,'Галерея');
+  await open();
+  page.once('dialog',d=>d.accept());
+  await button('Удалить кадр').click();
+  await expect(cards).toHaveCount(2);
+  await page.setViewportSize({width:390,height:844});
+  expect(await area.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
+  expect(generated).toBeFalsy();
   expect(errors).toEqual([]);
 });

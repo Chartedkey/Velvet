@@ -1,6 +1,5 @@
 """One local, owned ComfyUI job at a time. Never operate on a shared queue."""
 import asyncio
-import io
 import json
 import re
 import time
@@ -9,19 +8,18 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from PIL import Image
 from pydantic import StrictBool, model_validator
 from websockets.asyncio.client import connect
 
-from ..engine_archive import check_space
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
-from ..engines import ENDPOINTS, EngineError, managed_dir
+from ..engines import ENDPOINTS, EngineError
 from . import detail, face, face_search
 from .detail import Detail
 from .config import StrictModel
 from .diagnostics import execution_error
 from .reference import Reference, normalize, temporary_input
+from .gallery import IMAGE_LIMIT, Options, prepare_disk, store_png
 from .guard import ImageGuard, SafetyStop
 from .image_graphs import Binding, address, build, check_nodes, configure_run, library, validate_links, verify_components
 from .ollama import MemoryLimit
@@ -30,10 +28,10 @@ from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE
 POLL = 0.35
 RELEASE = 30
 DEADLINE = 900
-IMAGE_LIMIT = 16 * MIB
 
 
 class ImageTest(StrictModel):
+    gallery: Options | None = None
     binding: Binding
     params: dict[str, object]
     allow_ram: StrictBool = False
@@ -55,35 +53,6 @@ class ImageTest(StrictModel):
         if self.bf16 and (not self.allow_ram or profile not in ("krea2", "krea2_turbo")):
             raise ValueError("BF16 needs a Krea graph and RAM permission")
         return self
-
-
-def picture_path(storage, key, *, studio=False):
-    if not re.fullmatch("[0-9a-f]{32}", key):
-        raise EngineError("Неизвестный результат.")
-    folder = "Media/Studio" if studio else "Tests/Images"
-    path = storage.root / folder / (key + ".png")
-    if path.resolve() != path or path.is_symlink():
-        raise EngineError("Папка изображений или файл перенаправлены.")
-    return path
-
-
-def prepare_disk(storage, key, *, studio=False):
-    path = picture_path(storage, key, studio=studio)
-    managed_dir(path.parent.parent, storage.root)
-    managed_dir(path.parent, storage.root)
-    check_space(path.parent, IMAGE_LIMIT)
-
-
-def store_png(storage, key, data, size, *, studio=False):
-    with Image.open(io.BytesIO(data), formats=["PNG"]) as source:
-        if source.size != size or source.n_frames != 1:
-            raise EngineError("ComfyUI вернул изображение неожиданного размера.")
-        clean = source.convert("RGB")
-        clean.info.clear()
-        buf = io.BytesIO()
-        clean.save(buf, format="PNG")
-    with picture_path(storage, key, studio=studio).open("xb") as file:
-        file.write(buf.getvalue())
 
 
 def endpoint():
@@ -377,7 +346,8 @@ class ImageRun:
             if not data or self.cancel.is_set():
                 return
             key = uuid4().hex if settings else job["id"]
-            await asyncio.to_thread(store_png, storage, key, data, size, studio=studio)
+            if not await asyncio.to_thread(store_png, storage, key, data, size, studio=studio, body=body):
+                job["gallery_warning"] = True
             if not settings:
                 job["image"] = key + ".png"
                 return
@@ -410,7 +380,9 @@ class ImageRun:
             job["phase"] = "compositing"
             merged = await asyncio.to_thread(patch.composite, data)
             if not self.cancel.is_set():
-                await asyncio.to_thread(store_png, storage, job["id"], merged, patch.scene.size, studio=studio)
+                if not await asyncio.to_thread(store_png, storage, job["id"], merged, patch.scene.size,
+                                               studio=studio, body=body, original=job.get("original")):
+                    job["gallery_warning"] = True
                 job["image"] = job["id"] + ".png"
 
     async def render(self, patch=None):

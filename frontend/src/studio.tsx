@@ -1,6 +1,7 @@
+import type { Restore } from './gallery';
 import { Aperture, RectangleHorizontal, RectangleVertical, Settings2, Square } from 'lucide-react';
 
-export type Studio = { configure: () => void; queue: { id: string }[] };
+export type Studio = { restore?: Restore; dismiss: () => void; configure: () => void; queue: { id: string }[] };
 type Size = { width: number; height: number };
 
 export function StudioModes({ advanced, change, configure }: {

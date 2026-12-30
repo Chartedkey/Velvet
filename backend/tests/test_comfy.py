@@ -725,3 +725,88 @@ def test_private_notes_are_separate_from_presets_and_jobs(lab, tmp_path):
     assert result["notes_error"] and result["models"]["fixture"]
     assert lab.client.put(url, json={"key": key, "text": note}).status_code == 409
     assert path.read_text() == "invalid"
+
+
+GALLERY = "/api/v1/gallery"
+
+
+@pytest.mark.parametrize("profile", ["illustrious", "anima", "moss", "krea2", "krea2_turbo"])
+def test_gallery_record_lifecycle(lab, profile, tmp_path):
+    body = {**payload(profile), "gallery": {"characters": ["Лена"], "scene": "Чтение у окна"}}
+    job = finish(lab, submit(lab, body, STUDIO))
+    key = job["id"]
+    url = GALLERY + "/" + key
+    assert "gallery_warning" not in job and "Лена" not in json.dumps(job, ensure_ascii=False)
+    row, = lab.client.get(GALLERY).json()["items"]
+    assert row["id"] == key and row["characters"] == ["Лена"] and row["seed"] == 12
+    assert row["model"] == FILES["checkpoints" if profile == "illustrious" else "diffusion_models"]
+    recipe = lab.client.get(url).json()["recipe"]
+    assert recipe["binding"]["profile"] == profile and recipe["params"]["positive"] == TEXT
+    assert recipe["scene"] == "Чтение у окна" and recipe["params"]["steps"] > 0
+    file = tmp_path / "Media/Studio" / job["image"]
+    assert TEXT.encode() not in file.read_bytes()
+    assert lab.client.get(url + "/thumbnail").headers["content-type"] == "image/jpeg"
+    assert lab.client.patch(url, json={"favorite": True, "characters": ["Гость"]}).is_success
+    assert lab.client.patch(url, json={"recipe": {}}).status_code == 422
+    assert lab.client.get(url).json()["favorite"]
+    assert lab.client.get(url).json()["characters"] == ["Гость"]
+    assert lab.client.delete(url).is_success
+    assert not file.exists() and not (tmp_path / "Data/Gallery" / (key + ".json")).exists()
+    assert lab.client.get(GALLERY).json()["items"] == []
+
+
+def test_gallery_private_frames_and_test_import(lab, tmp_path):
+    studio = finish(lab, submit(lab, url=STUDIO))
+    assert lab.client.get(GALLERY + "/" + studio["id"]).json()["recipe"] is None
+    old = tmp_path / "Media/Studio" / ("a"*32 + ".png")
+    old.write_bytes((tmp_path / "Media/Studio" / studio["image"]).read_bytes())
+    test = finish(lab, submit(lab))
+    assert len(lab.client.get(GALLERY).json()["items"]) == 2
+    assert lab.client.get(GALLERY + "?tests=true").json()["items"][0]["id"] == test["id"]
+    url = GALLERY + "/import/" + test["id"]
+    copy = lab.client.post(url).json()["id"]
+    assert lab.client.post(url).json()["id"] == copy and copy != test["id"]
+    assert lab.client.get(GALLERY + "?tests=true").json()["items"][0]["imported"]
+    assert lab.client.get(GALLERY + "/" + copy).json()["recipe"] is None
+    assert lab.client.delete(GALLERY + "/" + copy).is_success
+    assert lab.client.get(URL + "/" + test["id"]).is_success and old.is_file()
+    assert lab.client.post(GALLERY + "/import/" + studio["id"]).status_code == 409
+    assert lab.client.delete(GALLERY + "/other").status_code == 409
+    invalid = tmp_path / "Tests/Images" / ("b"*32 + ".png")
+    invalid.write_bytes(b"bad")
+    assert lab.client.post(GALLERY + "/import/" + invalid.stem).status_code == 409
+
+
+def test_gallery_detail_keeps_settings_without_images(lab, monkeypatch, tmp_path):
+    body = detail_request(lab, monkeypatch)
+    body["gallery"] = {}
+    monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=Crop(x=50, y=50, side=80)))
+    job = finish(lab, submit(lab, body, STUDIO))
+    first = lab.client.get(GALLERY + "/" + job["original"]).json()
+    last = lab.client.get(GALLERY + "/" + job["id"]).json()
+    assert first["stage"] == "scene" and first["recipe"]["detail"] is None
+    assert last["stage"] == "final" and last["original"] == job["original"]
+    assert last["recipe"]["detail"]["strength"] == 80
+    for path in (tmp_path / "Data/Gallery").glob("*.json"):
+        text = path.read_text(encoding="utf-8")
+        assert body["reference"]["data"] not in text and '"crop"' not in text
+
+
+def test_gallery_blocks_redirected_files(lab, tmp_path):
+    job = finish(lab, submit(lab, url=STUDIO))
+    folder = tmp_path / "Media/Studio"
+    outside = tmp_path / "private"
+    outside.write_bytes(b"secret")
+    link = folder / ("c"*32 + ".png")
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    assert lab.client.delete(GALLERY + "/" + link.stem).status_code == 409
+    assert lab.client.get(GALLERY + "/" + link.stem + "/thumbnail").status_code == 409
+    record = tmp_path / "Data/Gallery" / (job["id"] + ".json")
+    record.unlink()
+    record.symlink_to(outside)
+    assert lab.client.patch(GALLERY + "/" + job["id"], json={"favorite": True}).status_code == 409
+    assert lab.client.get(GALLERY).json()["skipped"] == 1
+    assert outside.read_bytes() == b"secret"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Bookmark, Download, FileUp, Images, Library, Plus, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
 import { ReportExport, RunStats } from './performance';
 import type { Reading, Report } from './performance';
+import { names, validNames, type Recipe } from './gallery';
 import { detailParams, FaceComparison, readScene, type Detail } from './faceDetail';
 import type { Crop, FaceFile } from './faceCrop';
 import { ReferenceInput, strength, type Reference } from './reference';
@@ -23,7 +24,7 @@ export type Config = {
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
   groups: { directory: string; incomplete?: boolean; files: { name: string; bytes: number | null }[] }[];
 };
-type Test = Reading & { original?: string; detected_crop?: Crop; pass_name?: string; report?: Report; id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
+type Test = Reading & { gallery_warning?:boolean; original?: string; detected_crop?: Crop; pass_name?: string; report?: Report; id: string; status: string; phase: string; steps?: number[]; error?: string; image?: string;
   metrics: { total_ms?: number; peak_vram?: number; peak_ram?: number; estimated_mib?: number } };
 const labels: Record<string, string> = { checkpoint: 'Checkpoint', diffusion_model: 'Модель диффузии',
   text_encoder: 'Текстовый энкодер', vae: 'VAE', width: 'Ширина', height: 'Высота', steps: 'Шаги', cfg: 'CFG',
@@ -47,7 +48,10 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   const simple = !!studio && !advanced;
   const output = studio ? '/studio/images' : endpoint;
   const folder = studio ? 'Media\\Studio' : 'Tests\\Images';
-  const [last, setLast] = useState<{body: object; memory: string}>();
+  const [saveRecipe,setSaveRecipe] = useState(true);
+  const [characters,setCharacters] = useState('');
+  const [requiredPhoto,setRequiredPhoto] = useState<Recipe>();
+  const [last, setLast] = useState<{body: object; memory: string; scene: string; characters: string[]}>();
   const [modelId, setModelId] = useState('');
   const [profileId, setProfileId] = useState('');
   const [files, setFiles] = useState<Record<string, string>>({});
@@ -83,7 +87,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   function select(data: Config, id: string, graph?: string) {
     const model = data.models[id];
     const key = graph || model?.profile || Object.keys(data.profiles)[0];
-    if (key !== profileId) setReference(undefined);
+    if (key !== profileId) {
+      setReference(undefined);
+      if (requiredPhoto?.manual) setPrompt('');
+      setRequiredPhoto(undefined);
+    }
     setTiled(false); setCpuEncoder(false); setBf16(false);
     setModelId(id); setProfileId(key); setFiles(model?.components || {});
     setParams({ ...noPrompt(data.profiles[key].defaults), ...model?.defaults, seed: model?.defaults.seed ?? '' });
@@ -141,7 +149,32 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
     return Number(value) >= rule.min && Number(value) <= rule.max &&
       (rule.type === 'float' || Number(value) % (rule.step || 1) === 0);
   });
-  const canSubmit = available && valid && ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
+  const restore = studio?.restore;
+  const matching = restore && Object.entries(data.models).find(([,model]) =>
+    model.profile === restore.recipe.binding.profile && Object.keys(data.profiles[model.profile].slots)
+      .every(slot=>model.components[slot]===restore.recipe.binding.components[slot]));
+  function restoreFrame() {
+    if (!restore || !matching || !studio || disabled) return;
+    const {recipe,variation}=restore;
+    const {positive, negative, ...settings}=recipe.params;
+    const defaults=data.profiles[matching[1].profile].defaults;
+    if (Object.keys(settings).some(key=>!Object.hasOwn(defaults,key) || !data.constraints[key])) {
+      setError('Параметры кадра несовместимы с текущим профилем.');return;
+    }
+    if (recipe.memory!=='gpu' && !window.confirm('Разрешить размещение весов в RAM для этого кадра?'+
+      (recipe.cpu_encoder?' Текстовый энкодер будет работать на CPU.':''))) return;
+    select(data,matching[0]);
+    setAdvanced(true); setStyle(recipe.binding.prompt_style || 'auto');
+    setTiled(recipe.tiled_vae); setCpuEncoder(recipe.cpu_encoder); setBf16(recipe.bf16); setMemory(recipe.memory);
+    setParams({...noPrompt(defaults),...settings,seed:variation?'':settings.seed});
+    setLinked(recipe.scene?{scene:recipe.scene}:{});
+    setPrompt(positive); setNegative(negative||''); setCharacters(restore.characters.join(', '));
+    helper.setMode('original'); helper.setApplied(false);
+    setReference(undefined); setPendingFace(undefined); setRequiredPhoto(recipe.reference?recipe:undefined);
+    studio.dismiss();
+    setNote(variation?'Вариация подготовлена. При запуске будет выбран случайный Seed.':'Параметры кадра восстановлены. Проверьте их перед запуском.');
+  }
+  const canSubmit = !restore && !requiredPhoto && (!studio || !saveRecipe || validNames(characters)) && available && valid && ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
     (manual ? !!detail.scene : !!prompt.trim() && helper.ready);
   const originalUrl = result?.original ? API + output + '/' + result.original : '';
   const resultUrl = result?.image ? API + output + '/' + result.id : undefined;
@@ -183,7 +216,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
         !window.confirm((settings ? 'Заменить текст и параметры генерации? Выбор модели сохранится.' : 'Заменить текущие поля сохранённым промтом?') +
           (text.seed !== undefined ? ' Будет также подставлен Seed ' + text.seed + '.' : ''))) return;
     helper.setMode('original'); helper.setApplied(false);
-    setLinked({scene:text.scene,original:text.original});
+    setLinked({scene:text.scene,original:text.original}); setCharacters('');
     setPrompt(text.positive); setNegative(text.negative);
     setParams({...params, ...extra, seed:text.seed??params.seed});
     setPendingFace(reference ? undefined : text.face);
@@ -195,7 +228,16 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       ? ' Чтобы использовать текст для лица, выберите референс SDXL и режим «Лицо → Два прохода».' : ''));
   }
   function changeReference(next?: Reference) {
-    if (next && pendingFace) {
+    if (next && requiredPhoto?.reference) {
+      const {reference:mode,strength,detail,manual}=requiredPhoto;
+      if (mode==='face' && Math.min(next.width,next.height)<32) {
+        setError('Выберите референс не меньше 32 пикселей по каждой стороне.');return;
+      }
+      setError('');
+      setReference({...next,mode,frameStrength:strength??45,faceStrength:strength??60,
+        detail:detail?{...detail,mode:manual?'manual':'auto',sceneStrength:strength??25}:next.detail});
+      setRequiredPhoto(undefined); setPendingFace(undefined);
+    } else if (next && pendingFace) {
       setReference({...next, detail:{...next.detail, prompt:pendingFace.prompt, negative:pendingFace.negative}});
       setPendingFace(undefined);
     } else setReference(next);
@@ -231,7 +273,9 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       detail ? (manual ? 'Готовая сцена' : 'Сцена ' + detail.sceneStrength + ' %') + ' · Лицо ' + detail.strength + ' %' :
         reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', plusFace && 'Plus Face', tiled && 'VAE по частям',
       allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
-    const body = { binding, allow_ram: memory !== 'gpu',
+    const metadata = {characters:names(characters),scene:manual?'':linked.scene||''};
+    const body = { binding,
+      allow_ram: memory !== 'gpu',
       ...(reference && profileId === 'illustrious' ? { reference: {
         data: reference.url.split(',')[1], mode:reference.mode, strength:strength(reference),
         ...(faceMode ? {crop:reference.crop} : {}) } } : {}),
@@ -239,7 +283,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       tiled_vae: tiled, cpu_encoder: allowEncoder && cpuEncoder, bf16: allowBf16 && bf16,
       params: { ...params, seed, positive: manual ? detail.prompt : prompt, ...(hasNegative ? { negative } : {}) } };
     setLast(undefined);
-    void image.start(output, body, studio ? () => setLast({body, memory}) : undefined);
+    void image.start(output, studio && saveRecipe ? {...body, gallery:metadata} : body,
+      studio ? () => setLast({body, memory, ...metadata}) : undefined);
   }
   const action = active ? <button className="button subtle" type="button" disabled={busy || image.cancelling}
             onClick={() => void image.cancel()}>
@@ -306,6 +351,18 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
         <ModelNote key={noteKey} file={noteKey} text={data.notes?.[noteKey] || ''}
           saved={notes => setConfig(current => current && {...current, notes})}/>}
     </div>}
+    {restore && studio && <section className="surface form-section">
+      <h2>{restore.variation?'Вариация из Галереи':'Повтор из Галереи'}</h2>
+      <p className="model-file">{restore.recipe.params.positive}</p>
+      <small>{restore.recipe.binding.components.checkpoint || restore.recipe.binding.components.diffusion_model}
+        {' · '}{memoryLabel(restore.recipe.memory)} · Seed {restore.variation?'случайный':restore.recipe.params.seed}</small>
+      <small>{matching?'Заменить текущий промт, референс и параметры редактора? Генерация запустится только по вашей команде.':
+        'Нужна сохранённая модель с тем же профилем и файлами. Добавьте её в «Тестирование ИИ».'}</small>
+      <div className="actions">
+        <button className="button primary small" disabled={disabled||!matching} onClick={restoreFrame}>Применить параметры</button>
+        <button className="button subtle small" onClick={studio.dismiss}>Отменить перенос</button>
+      </div>
+    </section>}
     {note && <div className="lab-feedback" role="status">{note}</div>}
     <form className="image-grid" onKeyDown={e => {
       if (studio && e.key === 'Enter' && e.target instanceof HTMLInputElement && ['text','number'].includes(e.target.type)) e.preventDefault();
@@ -337,7 +394,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
           {!manual && <><PromptHelper simple={simple} helper={helper} save={setLibrary} disabled={disabled} selected={selectedText} canNegate={hasNegative}
             apply={draft => {
               if ((prompt || negative) && !window.confirm('Заменить текущие поля промта подготовленным текстом?')) return;
-              setLinked(helper.description);
+              setLinked(helper.description); setCharacters(helper.characters.join(', '));
               setPrompt(draft.positive); setNegative(draft.negative || ''); helper.setApplied(true);
             }}/>
           {showFields && <label>Промт · {tags ? 'теги' : 'описание'}
@@ -357,7 +414,11 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
               setPrompt(tags ? 'mountain landscape, red cabin, pine trees, sunrise, soft light'
                 : 'A small red cabin among pine trees in the mountains at sunrise, soft light.');}}>Пример сцены</button>}
           </div>}
-          {(!simple || reference) && (profileId === 'illustrious'
+          {requiredPhoto && <div className="lab-alert">Выберите референс заново{requiredPhoto.reference==='face'?' и проверьте выделение лица':''}{requiredPhoto.manual?', затем добавьте готовую сцену':''}.
+            {!requiredPhoto.manual && <button className="text-button" type="button" onClick={()=>setRequiredPhoto(undefined)}>Продолжить без референса</button>}
+            {requiredPhoto.manual && <button className="text-button" type="button" onClick={()=>{setRequiredPhoto(undefined);setPrompt('');}}>Сбросить обработку лица</button>}
+          </div>}
+          {(!simple || reference || requiredPhoto) && (profileId === 'illustrious'
             ? <ReferenceInput value={reference} set={changeReference} width={Number(params.width)}
               height={Number(params.height)} resultUrl={resultUrl || originalUrl}
               files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
@@ -398,6 +459,13 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
         <section className="surface image-result">
           {active && result?.pass_name && <strong>{result.pass_name === 'scene' ? '1 · Сцена' : originalUrl ? '2 · Лицо' : 'Обработка лица'}</strong>}
           {studio && <>
+            <label className="check"><input type="checkbox" checked={saveRecipe} disabled={disabled}
+              onChange={e=>setSaveRecipe(e.target.checked)}/>Сохранить промт и параметры в Галерее</label>
+            {saveRecipe ? <><label>Персонажи для Галереи<input maxLength={326} value={characters} disabled={disabled}
+              onChange={e=>setCharacters(e.target.value)} placeholder="Необязательно · имена через запятую"/></label>
+              {!validNames(characters) && <small className="lab-alert">До четырёх имён по 80 символов.</small>}
+              <small>Промты и описание сохранятся на компьютере отдельно от истории помощника. Фото референса останется в сессии.</small>
+            </> : <small>В Галерее останется только PNG. Настройки истории помощника действуют отдельно.</small>}
             {action}
             {!valid && <small className="lab-alert">Проверьте значения параметров в расширенном режиме.</small>}
             {!active && !manual && !helper.ready && <small>Подготовьте промт и перенесите его в поля или отключите помощника для своего текста.</small>}
@@ -411,6 +479,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
           {active && <progress aria-label="Прогресс генерации" value={result?.steps?.[0]} max={result?.steps?.[1] || 1}/>}
           {result && (!studio || active) && <RunStats data={result}/>}
           {studio && !result && !active && <EmptyFrame {...size}/>}
+          {result?.gallery_warning && <small className="lab-alert">Кадр сохранён, но записать параметры Галереи не удалось.</small>}
           {studio && <small>Кадры сохраняются в Media\Studio внутри папки Velvet.</small>}
           {!studio && !active && !result && <p className="muted">Здесь появится изображение. Тестовые PNG сохраняются в Tests\Images отдельно от галереи.</p>}
           {result?.image && <>
@@ -437,7 +506,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
             VRAM {gib(result.metrics.peak_vram)} · RAM {gib(result.metrics.peak_ram)}</small>}
           {studio && last && resultUrl && !active && <>
             <button type="button" className="button subtle" disabled={disabled || blocked}
-              onClick={() => void image.start(output, last.body)}><RefreshCw size={15}/>Повторить с теми же параметрами</button>
+              onClick={() => void image.start(output, saveRecipe ? {...last.body,
+                gallery:{scene:last.scene, characters:last.characters}} : last.body)}><RefreshCw size={15}/>Повторить с теми же параметрами</button>
             <small>Повтор использует промт, модель, Seed и референсы этого кадра · {memoryLabel(last.memory)}. Текущие поля сохранятся.</small>
           </>}
           {studio && result && !active && <details className="lab-tuning">

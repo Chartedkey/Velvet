@@ -5,7 +5,7 @@ import { FaceCrop, initialCrop, type Crop, type Photo } from './faceCrop';
 import { readPhoto } from './faceDetail';
 import { ModelSelect, useRun, type Run } from './labTools';
 
-type Card = { id: string; name: string; appearance: string };
+import { portraitUrl, type Card } from './looks';
 type Action = { close: () => void; apply: (text: string) => void };
 const phases: Record<string, string> = {
   queued: 'Ожидание в очереди', starting: 'Запуск Ollama', checking: 'Проверка модели и памяти',
@@ -109,12 +109,14 @@ export function DescribePhoto({current, apply, enabled, selected, refresh, disab
   </div>;
 }
 
-function LibraryDialog({close, apply}: {close:()=>void;apply:(text:string,name:string)=>void}) {
+function LibraryDialog({close, apply}: {close:()=>void;apply:(text:string,name:string,outfit:string)=>void}) {
   const ref = useDialog();
   const [items, setItems] = useState<Card[]>();
   const [id, setId] = useState('');
   const [text, setText] = useState('');
   const [error, setError] = useState('');
+  const [outfit,setOutfit]=useState('');
+  const [choice,setChoice]=useState('');
   const card = items?.find(item => item.id === id);
   useEffect(() => {
     const controller = new AbortController();
@@ -122,7 +124,7 @@ function LibraryDialog({close, apply}: {close:()=>void;apply:(text:string,name:s
       .then(data => setItems(data.items)).catch(e => {if (!controller.signal.aborted) setError(e.message);});
     return () => controller.abort();
   }, []);
-  const discard = () => !card || card.appearance === text || window.confirm('Закрыть без переноса изменений в сцену?');
+  const discard = () => !card || (card.appearance === text && !outfit && !choice) || window.confirm('Закрыть без переноса изменений в сцену?');
   return <dialog ref={ref} className="surface prompt-library appearance-dialog" aria-labelledby="library-title"
     onCancel={e => {e.preventDefault(); if (discard()) close();}}>
     <div className="lab-options">
@@ -132,33 +134,43 @@ function LibraryDialog({close, apply}: {close:()=>void;apply:(text:string,name:s
         <small>Сначала создайте персонажа и заполните внешность в его анкете.</small> : <>
         <label>Персонаж для сцены<select value={id} onChange={e => {
           const next = items.find(item => item.id === e.target.value);
-          if (next && discard()) {setId(next.id); setText(next.appearance);}
+          if (next && discard()) {setId(next.id); setText(next.appearance);setOutfit('');setChoice('');}
         }}>
           <option value="" disabled>Выберите персонажа</option>
           {items.map(item => <option value={item.id} key={item.id}>{item.name}{!item.appearance.trim() && ' · без описания'}</option>)}
         </select></label>
         <small className="muted">Здесь можно изменить текст для одной сцены. Анкета и активный чат сохранятся без изменений.</small>
         {card && <>
+          {card.portrait && <div className="avatar-editor"><img src={portraitUrl(card)} alt="Основной портрет"/>
+            <small>В помощник попадёт только текст. Портрет для SDXL подключается отдельно в расширенном режиме.</small></div>}
           <label>Текст для этой сцены<textarea rows={6} value={text} placeholder="В анкете пока нет описания. Введите черты вручную."
             onChange={e => setText(e.target.value)}/></label>
           <small className={text.length > 800 ? 'model-warning' : 'muted'}>{text.length} / 800
             {text.length > 800 && ' · Сократите текст для помощника. Оригинал останется в анкете.'}</small>
+          <label>Комплект одежды<select value={choice} onChange={e=>{
+            const name=e.target.value;
+            setChoice(name);setOutfit(card.outfits?.find(o=>o.name===name)?.description || '');
+          }}>
+            <option value="">Без комплекта · по сцене</option>
+            {card.outfits?.map(item=><option key={item.name}>{item.name}</option>)}
+          </select></label>
+          <label>Одежда для этой сцены<textarea rows={2} maxLength={400} value={outfit} onChange={e=>setOutfit(e.target.value)}/></label>
           <button type="button" className="button primary" disabled={!text.trim() || text.length > 800}
-            onClick={() => apply(text.trim(),card.name)}>Подставить внешность</button>
+            onClick={() => apply(text.trim(),card.name,outfit.trim())}>Подставить внешность</button>
         </>}
       </>}
     </div>
   </dialog>;
 }
 
-export function AppearanceLibrary({disabled, current, apply,label}: {label?:string; disabled: boolean; current: string; apply: (text: string, name:string) => void}) {
+export function AppearanceLibrary({disabled, current, apply,label}: {label?:string; disabled: boolean; current: string; apply: (text: string, name:string, outfit:string) => void}) {
   const [open, setOpen] = useState(false);
   return <div>
     <button type="button" className="button subtle small" disabled={disabled} onClick={() => setOpen(true)}>
       <BookUser size={16}/>{label??'Библиотека внешности'}</button>
-    {open && <LibraryDialog close={() => setOpen(false)} apply={(text,name) => {
+    {open && <LibraryDialog close={() => setOpen(false)} apply={(text,name,outfit) => {
       if (current.trim() && current !== text && !window.confirm('Заменить внешность в помощнике промтов?')) return;
-      apply(text,name); setOpen(false);
+      apply(text,name,outfit); setOpen(false);
     }}/>}
   </div>;
 }

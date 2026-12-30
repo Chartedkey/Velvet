@@ -145,6 +145,11 @@ def image_bytes(path, *, thumbnail=False):
         return buf.getvalue()
 
 
+def portrait_source(storage, key):
+    with LOCK:
+        return image_bytes(picture_path(storage, key, studio=True))
+
+
 def identifiers(storage, studio):
     folder = picture_path(storage, "0" * 32, studio=studio).parent
     if folder.is_dir():

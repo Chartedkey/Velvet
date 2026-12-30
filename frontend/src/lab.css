@@ -206,6 +206,8 @@
 .appearance-dialog small { overflow-wrap: anywhere; line-height: 1.5; }
 .appearance-dialog header { gap: 8px; }
 .appearance-dialog textarea { min-height: 8rem; }
+.appearance-dialog textarea[rows="2"] { min-height:4.5rem; }
+.appearance-dialog .avatar-editor img { flex:none; object-fit:cover; }
 .appearance-dialog label.button:has(input:disabled) { opacity: .5; cursor: default; }
 
 .lab-helper .prompt-method { margin:0; }

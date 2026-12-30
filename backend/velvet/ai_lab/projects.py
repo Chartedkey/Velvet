@@ -19,6 +19,7 @@ Art = Literal["auto", "photo", "cinematic", "anime", "digital", "cartoon", "semi
 
 class Character(StrictModel):
     role: str = Field(max_length=80)
+    outfit: str | None = Field(default=None, max_length=400, repr=False)
     appearance: str = Field(min_length=1, max_length=800, pattern=r"\S", repr=False)
 
 
@@ -40,7 +41,7 @@ class Plan(StrictModel):
         if self.card:
             result.update(details=self.details, locked=self.locked)
         if self.cast:
-            result["cast"] = [c.model_dump() for c in self.cast]
+            result["cast"] = [c.model_dump(exclude_none=True) for c in self.cast]
         return result
 
 

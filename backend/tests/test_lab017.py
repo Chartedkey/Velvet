@@ -128,3 +128,16 @@ def test_retry_private_structured_output(lab):
     assert job["proposal"] == proposal and job["metrics"]["continuations"] == 1
     assert not job["text"] and "оборвано" not in str(job) and "оборвано" not in str(chat(lab)[1])
     assert chat(lab)[0]["format"] == chat(lab)[1]["format"]
+
+
+def test_outfit_is_separate_for_quick_prompt_and_each_role(lab):
+    lab.reply = json.dumps({"positive": "a walk in the park"})
+    finish(lab, run_helper(lab, {"appearance": "Карие глаза", "outfit": "Белая куртка"}))
+    fields = json.loads(chat(lab)[0]["messages"][-1]["content"])
+    assert fields["permanent_appearance"] == "Карие глаза" and fields["outfit"] == "Белая куртка"
+    cast = [dict(CAST[0], outfit="Белая куртка"), dict(CAST[1], outfit="Синий плащ")]
+    plan = dict(PLAN, cast=cast, card=False)
+    finish(lab, run_helper(lab, {"plan": plan}))
+    assert json.loads(chat(lab)[1]["messages"][-1]["content"])["cast"] == cast
+    assert lab.client.post(URL, json=dict(PROJECT, plan=plan)).is_success
+    assert lab.client.get(URL).json()["projects"][0]["plan"]["cast"] == cast

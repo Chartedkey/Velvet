@@ -19,7 +19,7 @@ type Draft = { positive: string; negative?: string };
 
 type Version = {
   scene: string; original?: string; draft: Draft; settings: string; number: number;
-  options: {plan?:Plan; mode: string; art: string; customArt: string; appearance: string; negative: boolean; weights: boolean};
+  options: {plan?:Plan; mode: string; art: string; customArt: string; appearance: string; outfit:string; negative: boolean; weights: boolean};
 };
 type Response = Run & { draft?: Draft; proposal?: Proposal; metrics?: {continuations?: number} };
 
@@ -32,6 +32,7 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   function rememberName(text:string,name:string) {
     labels.current.set(text,name);
   }
+  const [outfit,setOutfit]=useState('');
   const [appearance, setAppearance] = useState('');
   const customArt = art === 'custom' ? custom.trim() : '';
   const [scene, changeScene] = useState('');
@@ -72,14 +73,14 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     return JSON.stringify(['together',m,a,c]);
   }
   const source = together ? projectSource(mode,art,customArt) :
-    JSON.stringify([mode, model, profile, style, signature, art, customArt, appearance]);
+    JSON.stringify([mode, model, profile, style, signature, art, customArt, appearance, outfit]);
   const activePlan=together?clean(plan):undefined;
   const settings = JSON.stringify([source, negative, weights, model, profile, style, signature, activePlan]);
   const dialog = useDiscussion(scene, accept, source, together);
   const current = versions[index];
   const stale = !!current && (current.settings !== settings || current.scene !== scene);
   const base = {profile, model, mode, style, art, custom_art: customArt, appearance:together?'':appearance,
-    plan:activePlan,auto_continue:auto};
+    ...(!together && outfit.trim()?{outfit}:{}), plan:activePlan,auto_continue:auto};
   const snapshot:Project={...dialog.snapshot,...description,plan:clean(plan),mode,art,custom_art:customArt};
   function loadProject(value:Project, back=false) {
     setMode(value.mode); setArt(value.art); setCustom(value.custom_art);
@@ -107,7 +108,7 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   function remember(draft: Draft) {
     archive.record({...description, positive:draft.positive, negative:draft.negative??''});
     const version = {...description, draft, settings,
-      options: {mode, art, customArt, appearance, negative, weights,plan:activePlan}, number: (versions[0]?.number ?? 0) + 1};
+      options: {mode, art, customArt, appearance, outfit, negative, weights,plan:activePlan}, number: (versions[0]?.number ?? 0) + 1};
     setVersions([version, ...versions].slice(0, 10));
     setIndex(0);
     setApplied(false);
@@ -120,7 +121,7 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     });
   }
   const canRestore = !!current && (scene !== current.scene || mode !== current.options.mode ||
-    art !== current.options.art || customArt !== current.options.customArt || appearance !== current.options.appearance ||
+    art !== current.options.art || customArt !== current.options.customArt || appearance !== current.options.appearance || outfit !== current.options.outfit ||
     JSON.stringify(activePlan)!==JSON.stringify(current.options.plan) || negative !== current.options.negative || (canWeight && weights !== current.options.weights));
   const ask: Ask = (working, discussion, receive) => {
     archive.record({...description, positive:'', negative:''});
@@ -157,7 +158,7 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
     setMode(saved.mode);
     setArt(saved.art);
     if (saved.art === 'custom') setCustom(saved.customArt);
-    setAppearance(saved.appearance);
+    setAppearance(saved.appearance); setOutfit(saved.outfit);
     setNegative(saved.negative);
     setEmphasis(saved.weights);
     dialog.reset();
@@ -174,7 +175,7 @@ export function usePrompt(refresh: () => void, profile: string, style: string, s
   const characters = (together ? plan.cast.map(c=>c.appearance) : [appearance]).map(text=>labels.current.get(text)).filter(Boolean);
   return { characters, rememberName, projectEpoch, together, changeMethod, plan, setPlan, snapshot, loadProject, auto,setAuto, newProject,
     canUndo:!!undo.length, undo:()=>loadProject(undo[undo.length-1],true),clearUndo:()=>setUndo([]),
-    resume, description, archive, art, setArt, custom, setCustom, appearance, setAppearance, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
+    resume, description, archive, art, setArt, custom, setCustom, appearance, setAppearance, outfit, setOutfit, mode, setMode, scene, setScene, model, setModel, negative, setNegative, run, start,
     canWeight, weights, setEmphasis, dialog, ask, asking, versions, index, current, reset, choose, restore, canRestore, remember,
     stale, applied, setApplied, ready: mode === 'original' || (applied && !stale && !(dialog.open && (dialog.candidate || dialog.message.trim()))) };
 }
@@ -256,10 +257,13 @@ export function PromptHelper({ helper: h, disabled, selected, canNegate, apply, 
         <summary>Подготовка промта · {styles[h.art]}</summary>
         <div className="scene-plan">{format}</div>
       </details> : format}
-      {!h.together && <><AppearanceLibrary label={simple?'Выбрать персонажа':undefined} disabled={disabled} current={h.appearance} apply={(text,name)=>{h.rememberName(text,name);h.setAppearance(text);}}/>
+      {!h.together && <><AppearanceLibrary label={simple?'Выбрать персонажа':undefined} disabled={disabled} current={h.appearance} apply={(text,name,outfit)=>{h.rememberName(text,name);h.setAppearance(text);h.setOutfit(outfit);}}/>
       {(!simple || h.appearance) && <label>Внешность персонажа · необязательно<textarea rows={2} maxLength={800}
         value={h.appearance} disabled={disabled} placeholder="Постоянные черты для следующих сцен в этой сессии"
-        onChange={e => h.setAppearance(e.target.value)}/></label>}</>}
+        onChange={e => h.setAppearance(e.target.value)}/></label>}
+      {(!simple || h.outfit) && <label>Одежда персонажа · необязательно<textarea rows={2} maxLength={400}
+        value={h.outfit} disabled={disabled} placeholder="Оставьте пустым, чтобы взять одежду из сцены"
+        onChange={e=>h.setOutfit(e.target.value)}/></label>}</>}
       <label>Описание на русском языке<textarea rows={3} maxLength={4096} value={h.scene} disabled={disabled}
         placeholder={h.together?'Например, хочу картину про пару на прогулке в Париже':'Например, домик среди заснеженных сосен на рассвете'} onChange={e => h.setScene(e.target.value)}/></label>
       <div className="reference-actions">

@@ -15,6 +15,11 @@ class MemoryConfig(StrictModel):
     max_messages: int = Field(default=30, ge=0, le=200)
 
 
+class Outfit(StrictModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+
+
 class Persona(StrictModel):
     id: Identifier = Field(default_factory=lambda: uuid4().hex)
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -44,8 +49,17 @@ class Persona(StrictModel):
     traits: Traits = Field(default_factory=Traits)
     reference_ids: list[str] = Field(default_factory=list, max_length=10)
     avatar_reference_id: str | None = None
+    portrait_reference_id: str | None = None
+    outfits: list[Outfit] = Field(default_factory=list, max_length=12)
     version: int = Field(default=1, ge=1)
     demo: bool = False
+
+    @field_validator("outfits")
+    @classmethod
+    def unique_outfits(cls, outfits):
+        if len({item.name.casefold() for item in outfits}) != len(outfits):
+            raise ValueError("Duplicate outfit name")
+        return outfits
 
     @field_validator("reference_images")
     @classmethod

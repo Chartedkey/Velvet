@@ -23,6 +23,7 @@ export const neutral = Object.fromEntries(Object.keys(traitLabels).map(key => [k
 
 export interface Character {
   persona_id?: string;
+  portrait_reference_id?: string | null;
   avatar_reference_id?: string | null;
   name: string; age: number; style: string; appearance: string; biography: string;
   interests: string; personality: string; speech: string; relationship: string;
@@ -90,7 +91,7 @@ export interface Diagnostics {
 }
 
 export function portrait(character?: Character | null) {
-  const reference = character?.avatar_reference_id || character?.references[0];
+  const reference = character?.avatar_reference_id || (!character?.portrait_reference_id && character?.references[0]);
   return reference ? API + '/references/' + encodeURIComponent(reference) : '/portrait.webp';
 }
 

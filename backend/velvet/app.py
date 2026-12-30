@@ -30,7 +30,7 @@ from .ai_lab.config import user_root, write_json
 from .ai_lab.ollama import TextRequest
 from .ai_lab.presets import Presets
 from .ai_lab.registry import Identifier, ModelRegistry
-from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_database, put, records, remove, select_persona
+from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_database, portrait_data, put, records, remove, select_persona
 from .demo import DEMO
 from .desktop_control import UpdateGate
 from .engine_runtime import EngineManager, Preferences
@@ -208,6 +208,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             persona.id = previous_persona.id
         if persona.avatar_reference_id not in persona.reference_ids:
             persona.avatar_reference_id = None
+        if persona.portrait_reference_id not in persona.reference_ids:
+            persona.portrait_reference_id = None
         PersonaStore(connection=connection).save(persona)
         if not previous or overwrite:
             seed_chat(connection, persona)
@@ -307,13 +309,14 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                       for old, new in mapping.items()]
             persona.reference_ids = list(mapping.values())
             persona.avatar_reference_id = mapping.get(original.avatar_reference_id)
+            persona.portrait_reference_id = mapping.get(original.portrait_reference_id)
         return add_persona(persona, copies=copies)
 
     @app.get(prefix + "/personas/{persona_id}/export")
     def export_persona(persona_id: Identifier):
         with app.state.engine.connect() as connection:
             persona = stored_persona(connection, persona_id)
-        return JSONResponse(persona.model_dump(mode="json", exclude={"reference_ids", "avatar_reference_id", "version", "demo"}),
+        return JSONResponse(persona.model_dump(mode="json", exclude={"reference_ids", "avatar_reference_id", "portrait_reference_id", "version", "demo"}),
                             headers={"Content-Disposition": 'attachment; filename="velvet-persona.json"'})
 
     @app.put(prefix + "/personas/{persona_id}")
@@ -326,13 +329,15 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 fail("profile_version", "Профиль изменился. Откройте его заново.", 409)
             if any(getattr(body, field) != getattr(previous, field) for field in (
                 "name", "age", "appearance_prompt", "visual_style_prompt", "reference_ids",
-                "reference_images", "avatar_path", "avatar_reference_id",
+                "reference_images", "avatar_path", "avatar_reference_id", "portrait_reference_id",
             )) and not confirmed:
                 fail("confirm_profile", "Подтвердите изменение ключевых полей профиля.", 409)
             if len(set(body.reference_ids)) != len(body.reference_ids):
                 fail("references", "Каждый референс можно выбрать только один раз.")
             for ref in body.reference_ids:
                 required(connection, "references", ref)
+            if body.portrait_reference_id is not None and body.portrait_reference_id not in body.reference_ids:
+                fail("portrait", "Выберите основной портрет из референсов персонажа.")
             if body.avatar_reference_id and body.avatar_reference_id not in body.reference_ids:
                 fail("avatar", "Выберите аватар из референсов персонажа.")
             put(connection, "versions", {**legacy_profile(previous), "id": identifier()})
@@ -369,11 +374,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         with app.state.engine.connect() as connection:
             return records(connection, "versions")
 
-    @app.post(prefix + "/references")
-    async def upload(photo: Annotated[UploadFile, File()], consent: Annotated[bool, Form()], owner: str | None = None):
-        if not consent:
-            fail("consent", "Подтвердите возраст и право использования.")
-        raw = await photo.read(MAX_PHOTO + 1)
+    def reference_pixels(raw):
         if not raw or len(raw) > MAX_PHOTO:
             fail("photo_size", "Размер файла должен быть до 20 МБ.", 413)
         try:
@@ -386,16 +387,27 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 converted.save(output, "WEBP", quality=88, exif=b"", icc_profile=b"", xmp=b"")
         except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
             fail("photo_format", "Изображение не удалось прочитать.")
+        return base64.b64encode(output.getvalue()).decode("ascii")
+
+    def add_reference(connection, raw, pixels):
+        if len(records(connection, "references")) >= 10:
+            fail("photo_count", "Можно хранить до 10 референсов.")
+        return put(connection, "references", {
+            "id": identifier(), "sha256": hashlib.sha256(raw).hexdigest(),
+            "data": pixels,
+            "consent_confirmed_at": stamp(), "media_type": "image/webp",
+        })
+
+    @app.post(prefix + "/references")
+    async def upload(photo: Annotated[UploadFile, File()], consent: Annotated[bool, Form()], owner: str | None = None):
+        if not consent:
+            fail("consent", "Подтвердите возраст и право использования.")
+        raw = await photo.read(MAX_PHOTO + 1)
+        pixels = reference_pixels(raw)
         with app.state.engine.begin() as connection:
             if owner is not None and (active_id(connection) or "") != owner:
                 fail("inactive_persona", "Активный персонаж изменился. Откройте профиль заново.", 409)
-            if len(records(connection, "references")) >= 10:
-                fail("photo_count", "Можно хранить до 10 референсов.")
-            item = put(connection, "references", {
-                "id": identifier(), "sha256": hashlib.sha256(raw).hexdigest(),
-                "data": base64.b64encode(output.getvalue()).decode("ascii"),
-                "consent_confirmed_at": stamp(), "media_type": "image/webp",
-            })
+            item = add_reference(connection, raw, pixels)
         return summarize(item)
 
     @app.get(prefix + "/references/{ref_id}")
@@ -411,6 +423,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             persona = current(connection)
             if persona and ref_id in persona.reference_ids:
                 persona.reference_ids = [ref for ref in persona.reference_ids if ref != ref_id]
+                if persona.portrait_reference_id == ref_id:
+                    persona.portrait_reference_id = None
                 if persona.avatar_reference_id == ref_id:
                     persona.avatar_reference_id = None
                 PersonaStore(connection=connection).save(persona)
@@ -632,8 +646,19 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @app.get(prefix + "/lab/appearances")
     def list_appearances():
         with app.state.engine.connect() as connection:
-            return {"items": [{"id": item.id, "name": item.name, "appearance": item.appearance_prompt}
+            return {"items": [{"id": item.id, "name": item.name, "appearance": item.appearance_prompt,
+                               **({"outfits": item.outfits} if item.outfits else {}),
+                               **({"portrait": item.portrait_reference_id} if item.portrait_reference_id else {})}
                               for item in PersonaStore(connection=connection).list()]}
+
+    @app.get(prefix + "/lab/appearances/{persona_id}/portrait")
+    def portrait(persona_id: Identifier, ref: str):
+        with app.state.engine.connect() as connection:
+            person = stored_persona(connection, persona_id)
+            data = portrait_data(connection, person) if person.portrait_reference_id == ref else None
+            if not data:
+                fail("portrait", "Портрет изменился или удалён. Откройте библиотеку заново.", 404)
+            return Response(base64.b64decode(data), media_type="image/webp")
 
     @app.post(prefix + "/lab/appearance")
     async def lab_appearance(body: AppearanceRequest):
@@ -768,6 +793,31 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             fail("gallery", str(error), 409)
         except (OSError, ValueError, Image.DecompressionBombError):
             fail("gallery", "Проверьте PNG, доступ к папке Галереи и место на диске.", 409)
+
+    @app.post(prefix + "/gallery/{key}/portrait")
+    def save_portrait(key: str, owner: Identifier, version: int, consent: bool = False):
+        if not consent:
+            fail("consent", "Подтвердите возраст и право использования.")
+        raw = gallery_call(gallery.portrait_source, key)
+        pixels = reference_pixels(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        with app.state.engine.begin() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            person = require_persona(connection)
+            if owner != person.id or version != person.version:
+                fail("profile_version", "Активная анкета изменилась. Откройте Галерею заново.", 409)
+            match = next((r for r in records(connection, "references") if r["sha256"] == digest), None)
+            ref = match or add_reference(connection, raw, pixels)
+            if person.portrait_reference_id != ref["id"]:
+                put(connection, "versions", {**legacy_profile(person), "id": identifier()})
+                if not person.portrait_reference_id and not person.avatar_reference_id and person.reference_ids:
+                    person.avatar_reference_id = person.reference_ids[0]
+                if ref["id"] not in person.reference_ids:
+                    person.reference_ids.append(ref["id"])
+                person.portrait_reference_id = ref["id"]
+                person.version += 1
+                PersonaStore(connection=connection).save(person)
+        return {"saved": True}
 
     @app.get(prefix + "/gallery")
     def gallery_list(tests: bool = False):

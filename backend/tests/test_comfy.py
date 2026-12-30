@@ -810,3 +810,61 @@ def test_gallery_blocks_redirected_files(lab, tmp_path):
     assert lab.client.patch(GALLERY + "/" + job["id"], json={"favorite": True}).status_code == 409
     assert lab.client.get(GALLERY).json()["skipped"] == 1
     assert outside.read_bytes() == b"secret"
+
+
+def test_gallery_portrait_owner_copy_and_deletion(lab):
+    c = lab.client
+    assert c.post("/api/v1/demo").is_success
+    profile = c.get("/api/v1/state").json()["character"]
+    owner = profile["persona_id"]
+    path = "/api/v1/personas/" + owner
+    job = finish(lab, submit(lab, url=STUDIO))
+    frame = GALLERY + "/" + job["id"]
+    save = frame + "/portrait"
+    params = {"owner": owner, "version": profile["version"]}
+    assert c.post(save, params=params).is_client_error
+    params.update(consent=True)
+    assert c.post(save, params=params | {"owner": "wrong"}).status_code == 409
+    assert c.post(save, params=params).is_success
+    assert c.post(save, params=params).status_code == 409
+    person = c.get(path).json()["persona"]
+    ref = person["portrait_reference_id"]
+    assert person["reference_ids"] == [ref] and not person["avatar_reference_id"]
+    assert c.post(save, params=params | {"version": person["version"]}).is_success
+    assert c.get(path).json()["persona"] == person
+    assert c.delete(frame).is_success
+    portrait = LAB + "/appearances/" + owner + "/portrait"
+    assert c.get(portrait, params={"ref": "wrong"}).status_code == 404
+    response = c.get(portrait, params={"ref": ref})
+    assert response.headers["content-type"] == "image/webp", (response.status_code, response.content[:200])
+    assert c.get(LAB + "/appearances").json()["items"][0]["portrait"] == ref
+    assert ref not in c.get(path + "/export").text
+    copy = c.post(path + "/duplicate").json()
+    other = copy["portrait_reference_id"]
+    assert other != ref and copy["reference_ids"] == [other]
+    assert c.get("/api/v1/references/" + ref).status_code == 404
+    assert c.get(portrait, params={"ref": other}).status_code == 404
+    assert c.get(portrait, params={"ref": ref}).content == c.get("/api/v1/references/" + other).content
+    assert c.delete("/api/v1/references/" + other).is_success
+    assert not c.get("/api/v1/personas/" + copy["id"]).json()["persona"]["portrait_reference_id"]
+    assert c.post(path + "/activate").is_success
+    assert c.put(path, json=person | {"portrait_reference_id": None}).status_code == 409
+    assert c.put(path + "?confirmed=true", json=person | {"portrait_reference_id": "wrong"}).is_client_error
+    assert c.put(path + "?confirmed=true", json=person | {"portrait_reference_id": None}).is_success
+    assert c.get(portrait, params={"ref": ref}).status_code == 404
+
+
+def test_persona_outfits_are_named_and_portable(lab):
+    c = lab.client
+    c.post("/api/v1/demo")
+    owner = c.get("/api/v1/state").json()["character"]["persona_id"]
+    path = "/api/v1/personas/" + owner
+    doc = c.get(path).json()["persona"]
+    assert not doc["outfits"] and not doc["portrait_reference_id"]
+    item = {"name": "Парк", "description": "Светлый пиджак"}
+    for outfits in [[item, dict(item, name=" парк ")], [dict(item, description=" ")],
+                    [dict(item, name=str(i)) for i in range(13)]]:
+        assert c.put(path, json=doc | {"outfits": outfits}).status_code == 422
+    assert c.put(path, json=doc | {"outfits": [item]}).is_success
+    assert c.get(path + "/export").json()["outfits"] == [item]
+    assert c.get(LAB + "/appearances").json()["items"][0]["outfits"] == [item]

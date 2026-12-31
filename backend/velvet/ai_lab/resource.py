@@ -324,7 +324,10 @@ class ResourceManager:
         # Keep unvalidated model output out of the public job and event stream.
         structured = isinstance(body, (PhotoDraft, Draft))
         private = {"text": "", "metrics": metrics} if structured else job
-        await ollama.complete(api, body, keep, private, job["started"], before_retry, cancel, layers)
+        if isinstance(body, PhotoTurn) and body.brief:
+            await body.describe(api, job, before_retry, cancel, layers)
+        else:
+            await ollama.complete(api, body, keep, private, job["started"], before_retry, cancel, layers)
         if cancel.is_set():
             return
         if isinstance(body, PhotoDraft):

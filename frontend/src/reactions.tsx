@@ -6,7 +6,7 @@ import { readPhoto } from './faceDetail';
 import { memoryWait, useRun } from './labTools';
 import { inspect, type Capabilities } from './photoModels';
 import { canShare, routeKey, routeStages, stageKey, validSettings, fields, presetUrl, RouteFields, SavedRoutes, type Context, type Preset, type Route } from './photoRoutes';
-import { PhotoAnswers, stages, type Series } from './photoAnswers';
+import { DescriptionStats, PhotoAnswers, stages, type Series } from './photoAnswers';
 import './reactions.css';
 
 type Exchange={message:string;reply:string};
@@ -199,6 +199,8 @@ function Conversation({source,close}:{source:Source;close:()=>void}) {
           {last.blind?<small>В слепом сравнении промежуточные результаты скрыты.</small>:
             last.progress.map(p=><details key={p.route+p.stage}>
               <summary>{comparing?'Вариант '+(p.route+1)+' · ':''}{stages[p.stage]} · готово</summary>
+              <DescriptionStats step={p.metrics}/>
+              {p.metrics?.partial&&<small>Описание неполное. Использованы только законченные предложения.</small>}
               <p>{p.text}</p>
             </details>)}
         </div>}

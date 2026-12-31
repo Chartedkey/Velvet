@@ -107,7 +107,7 @@ class ResourceManager:
             raise EngineError("Для теста закройте внешнюю Ollama через значок в трее и запустите её из Velvet.")
 
     async def status(self):
-        data = await asyncio.to_thread(self.monitor.snapshot)
+        data = await asyncio.to_thread(self.monitor.display)
         resident = self.resident
         loaded = None
         if resident and self.state == "idle":

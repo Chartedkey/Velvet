@@ -1,6 +1,6 @@
 [package]
 name = "velvet"
-version = "0.1.25"
+version = "0.1.26"
 description = "Velvet local demo"
 edition = "2021"
 

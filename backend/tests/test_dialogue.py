@@ -178,3 +178,29 @@ def test_latest_deleted_memory_and_last_pair_only(lab):
     current = str(chats(lab)[-1])
     assert "вишню" not in current and "Первая" not in current
     assert "Вторая" in current and "Третья" in current
+
+
+def test_reopen_photo_dialogue_from_local_database(lab, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from velvet.app import create_app
+
+    enable(lab)
+    setup_series(lab)
+    result = done(lab, send(lab, "Подпись", photo=photo()["data"], consent=True))
+    saved = state(lab)
+    msg = saved["messages"][-2]
+    endpoint = MESSAGES + "/" + msg["id"] + "/photo"
+    image = lab.client.get(endpoint).content
+    # Open a separate backend with a fresh session and no Ollama or in-memory job state.
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as reopened:
+        assert reopened.get(endpoint).status_code == 401
+        assert reopened.post(API + "/session").is_success
+        restored = reopened.get(API + "/state").json()
+        assert restored["chat"] == {"model": MODEL, "vision": OTHER}
+        assert restored["messages"] == saved["messages"]
+        assert restored["messages"][-1]["content"] == result["text"]
+        assert restored["jobs"] == [] and reopened.get(endpoint).content == image
+        assert reopened.delete(endpoint).is_success
+    assert lab.client.get(endpoint).status_code == 404
+    assert state(lab)["messages"][-2]["photo_deleted"]

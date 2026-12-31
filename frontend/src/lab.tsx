@@ -15,6 +15,7 @@ type Snapshot = {
   enabled: true; preferences: Preferences; state: 'idle' | 'running' | 'releasing' | 'blocked';
   gpu: { source: string; name?: string; free?: number; total?: number; uuid?: string;
     load?: number; temperature?: number; driver?: string; cuda_driver?: string };
+  temperatures?: { cpu?: number; hotspot?: number; vram?: number; vram_source?: 'NVML' | 'HWiNFO' };
   ram_total: number; ram_free: number; cpu: number; disk_free: number | null;
   resident: string | null; loaded: boolean | null; vram_reserve: number; ram_reserve: number;
   owned: { ollama: boolean; comfyui: boolean }; queue: { id: string; phase: string }[];
@@ -60,7 +61,13 @@ export function useLab(ready: boolean, visible: boolean) {
         setIssue('');
         if (!data.enabled || (!visible && !data.preferences.monitor)) return;
         delay = data.state === 'idle' ? 2500 : 1000;
-      } catch (e) { if (!stopped) setIssue((e as Error).message); }
+      } catch (e) {
+        if (stopped) return;
+        setIssue((e as Error).message);
+        setSnapshot(old => old?.enabled
+          ? { ...old, temperatures: undefined, gpu: { ...old.gpu, temperature: undefined } }
+          : old);
+      }
       if (!stopped) timer = window.setTimeout(poll, delay);
     }
     void poll();
@@ -74,9 +81,12 @@ type Lab = ReturnType<typeof useLab>;
 export function MonitorPanel({ lab, open }: { lab: Lab; open: () => void }) {
   const s = lab.snapshot;
   if (!s?.enabled || !s.preferences.monitor) return null;
+  const t = s.temperatures;
   return <button className="lab-monitor" onClick={open} aria-label="Открыть монитор ресурсов">
     <span><Activity size={14} />GPU <b>{value(s.gpu.load, '%')} · {value(s.gpu.temperature, ' °C')}</b></span>
-    <span>VRAM <b>{s.gpu.total && s.gpu.free != null ? gib(s.gpu.total - s.gpu.free) : '—'}</b></span>
+    <span title="Самая горячая точка на кристалле GPU">Hot Spot <b>{value(t?.hotspot, ' °C')}</b></span>
+    <span>VRAM <b>{s.gpu.total && s.gpu.free != null ? gib(s.gpu.total - s.gpu.free) : '—'} · {value(t?.vram, ' °C')}</b></span>
+    <span>CPU <b>{value(Math.round(s.cpu), '%')} · {value(t?.cpu, ' °C')}</b></span>
     <span>RAM <b>{gib(s.ram_total - s.ram_free)}</b></span>
     <small>{lab.issue ? 'Нет связи' : s.loaded ? s.resident : phases[s.state]}</small>
   </button>;
@@ -101,6 +111,10 @@ function Overview({ s, update, busy, recover, cancel }: { s: Snapshot; busy: boo
       <dl className="lab-details">
         <dt>Загрузка GPU · CPU</dt><dd>{value(s.gpu.load, '%')} · {value(s.cpu, '%')}</dd>
         <dt>Температура GPU</dt><dd>{value(s.gpu.temperature, ' °C')}</dd>
+        <dt>Hot Spot GPU</dt><dd>{value(s.temperatures?.hotspot, ' °C')}</dd>
+        <dt>Температура VRAM</dt><dd>{value(s.temperatures?.vram, ' °C')}
+          {s.temperatures?.vram_source && ' · ' + s.temperatures.vram_source}</dd>
+        <dt>Температура CPU</dt><dd>{value(s.temperatures?.cpu, ' °C')}</dd>
         <dt>Драйвер NVIDIA</dt><dd>{s.gpu.driver || '—'}</dd>
         <dt>Версия CUDA по драйверу</dt><dd>{s.gpu.cuda_driver || '—'}</dd>
         <dt>Источник данных</dt><dd>{s.gpu.source === 'nvml' ? 'NVML' : s.gpu.source === 'smi' ? 'nvidia-smi' : 'Недоступен'}</dd>
@@ -110,6 +124,14 @@ function Overview({ s, update, busy, recover, cancel }: { s: Snapshot; busy: boo
           : s.preferences.protection.reserve + ' МиБ · ' + s.preferences.protection.seconds + ' с'}</dd></>}
         <dt>Свободно на диске Velvet</dt><dd>{gib(s.disk_free)}</dd>
       </dl>
+      <details className="sensor-help muted">
+        <summary>Как подключить датчики температуры</summary>
+        <p>Для CPU и Hot Spot запустите HWiNFO64 в режиме Sensors-only.
+          В настройках включите Shared Memory Support (общая память) и оставьте окно датчиков открытым или свёрнутым.
+          В бесплатной версии доступ может отключиться через 12 часов.</p>
+        <p>Температура VRAM берётся из NVML или HWiNFO. Прочерк означает, что свежих данных нет.
+          Доступность датчиков зависит от оборудования и драйвера.</p>
+      </details>
     </section>
     <section className="surface form-section">
       <h2><Database size={18}/> Движки и память</h2>

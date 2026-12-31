@@ -7,6 +7,7 @@ import psutil
 import pynvml as nv
 
 from ..providers import gpu_status
+from .temperatures import degrees, shared_temperatures
 
 MIB = 1024 ** 2
 VRAM_RESERVE = 1024
@@ -18,6 +19,24 @@ def optional(call, *args):
         return call(*args)
     except (nv.NVMLError, OSError, ValueError):
         return None
+
+
+def memory_temperature(handle):
+    fields = optional(nv.nvmlDeviceGetFieldValues, handle, [nv.NVML_FI_DEV_MEMORY_TEMP])
+    if not fields or fields[0].nvmlReturn != nv.NVML_SUCCESS:
+        return None
+    field = fields[0]
+    types = {
+        nv.NVML_VALUE_TYPE_UNSIGNED_INT: "uiVal",
+        nv.NVML_VALUE_TYPE_SIGNED_INT: "siVal",
+        nv.NVML_VALUE_TYPE_UNSIGNED_LONG: "ulVal",
+        nv.NVML_VALUE_TYPE_UNSIGNED_LONG_LONG: "ullVal",
+        nv.NVML_VALUE_TYPE_SIGNED_LONG_LONG: "sllVal",
+        nv.NVML_VALUE_TYPE_DOUBLE: "dVal",
+        nv.NVML_VALUE_TYPE_UNSIGNED_SHORT: "usVal",
+    }
+    attr = types.get(field.valueType)
+    return degrees(getattr(field.value, attr)) if attr else None
 
 
 class Monitor:
@@ -50,6 +69,21 @@ class Monitor:
             "load": load.gpu if load else None,
             "temperature": optional(nv.nvmlDeviceGetTemperature, handle, nv.NVML_TEMPERATURE_GPU),
         }
+
+    def display(self):
+        # Only the UI polls extra sensors. Memory protection uses snapshot().
+        data = self.snapshot()
+        gpu = data["gpu"]
+        temps = shared_temperatures(gpu.get("name"))
+        if gpu["source"] == "nvml":
+            with self.lock:
+                handle = optional(nv.nvmlDeviceGetHandleByIndex, 0) if self.started else None
+                vram = memory_temperature(handle) if handle is not None else None
+            if vram is not None:
+                temps.update(vram=vram, vram_source="NVML")
+        if "vram" in temps:
+            temps.setdefault("vram_source", "HWiNFO")
+        return {**data, "temperatures": temps}
 
     def snapshot(self):
         with self.lock:

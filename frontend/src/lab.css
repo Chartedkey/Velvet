@@ -1,6 +1,12 @@
 .sidebar { overflow-y: auto; }
 .sidebar-bottom { padding-top: 16px; }
-.lab-monitor { display: grid; gap: 7px; background: #211a28; border-radius: 12px; padding: 12px; text-align: left; border: 1px solid #42334d; min-width: 0; }
+.lab-monitor { display: grid; gap: 6px; font-variant-numeric: tabular-nums; background: #211a28; border-radius: 12px; padding: 12px; text-align: left; border: 1px solid #42334d; min-width: 0; }
+.sensor-help { font-size: .82rem; }
+.sensor-help summary { color: var(--accent); cursor: pointer; }
+.sensor-help p { margin-top: 8px; }
+@media (max-width: 1050px), (max-height: 800px) {
+  .lab-monitor { padding: 8px; gap: 4px; }
+}
 .lab-monitor:hover { border-color: var(--accent); }
 .lab-monitor span { display: flex; align-items: center; gap: 4px; font-size: .73rem; color: var(--muted); }
 .lab-monitor b { font-size: .75rem; margin-left: auto; font-weight: 500; color: #f0dfef; }

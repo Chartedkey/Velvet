@@ -1930,3 +1930,35 @@ test('character dialogue chooses local models, previews a photo and follows up i
   await dialog.getByText('Вернуться в демо').click();
   await expect(page.getByRole('button',{name:'Прикрепить фото'})).toHaveCount(0);
 });
+
+test('sidebar temperatures follow fresh readings and missing sensors keep the monitor usable', async ({ page }) => {
+  let available = true;
+  await page.route('**/api/v1/lab', route => route.fulfill({ json: {
+    enabled: true, preferences: { monitor: true, keep_alive: 120 }, state: 'idle', queue: [], owned: {},
+    ram_total: 65536, ram_free: 45000, cpu: 23.2, disk_free: 270000, vram_reserve: 1024, ram_reserve: 8192,
+    gpu: { source: 'nvml', total: 12288, free: 2765, temperature: 65, load: 87, name: 'NVIDIA · тест' },
+    temperatures: available ? { cpu: 54, hotspot: 78, vram: 72, vram_source: 'NVML' } : {},
+  } }));
+  await reset(page);
+  await page.getByRole('button', { name: 'Открыть демо' }).click();
+  const panel = page.getByRole('button', { name: 'Открыть монитор ресурсов' });
+  await expect(panel).toContainText('87% · 65 °C');
+  await expect(panel).toContainText('Hot Spot 78 °C');
+  await expect(panel).toContainText('VRAM 9.3 ГиБ · 72 °C');
+  await expect(panel).toContainText('CPU 23% · 54 °C');
+  await panel.screenshot({path: '../docs/screenshots/temperatures.png'});
+  await page.setViewportSize({ width: 980, height: 768 });
+  await expect(panel).toBeInViewport();
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await panel.click();
+  const area = page.locator('.lab');
+  await expect(area.getByText('72 °C · NVML')).toBeVisible();
+  await area.getByText('Как подключить датчики температуры').click();
+  await expect(area.getByText(/Shared Memory Support/)).toBeVisible();
+  available = false;
+  await expect(panel).toContainText('Hot Spot —', { timeout: 8000 });
+  await expect(panel).toContainText('CPU 23% · —');
+  await expect(panel).toContainText('VRAM 9.3 ГиБ · —');
+  await expect(panel).toContainText('87% · 65 °C');
+  await expect(area.getByText('72 °C · NVML')).toHaveCount(0);
+});

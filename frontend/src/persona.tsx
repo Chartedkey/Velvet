@@ -111,7 +111,7 @@ export function ModelFields({ persona, catalog, update }: { persona: Persona; ca
       <label>Context Length<input type="number" min={128} max={262144} value={persona.context_length ?? ''}
         placeholder={String(catalog.defaults.context_length)} onChange={event => update({ context_length: event.target.value === '' ? null : event.target.valueAsNumber })} /></label>
     </div>
-    <p className="muted fine">Пустые поля наследуют значения активного глобального пресета. В демо эти параметры сохраняются для будущих движков.</p>
+    <p className="muted fine">Пустые поля наследуют значения активного глобального пресета. Локальные модели Ollama выбираются в самом чате. Температура и контекст применяются к его ответам.</p>
   </section>;
 }
 

@@ -240,3 +240,17 @@ input[type=range] { width: 100%; }
 .model-list li > :first-child { flex: 1 1 240px; min-width: 0; }
 .model-list .check { margin: 0; cursor: pointer; }
 .model-list input { accent-color: #dbb2f3; }
+
+.chat-name { min-width:0; flex:1; }
+.chat-name h1, .chat-name p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-head > button.chat-config { border-color:#584063; flex-shrink:0; }
+.chat-setup small { color:var(--muted); line-height:1.55; }
+.chat-setup select, .chat-setup .lab-picker { min-width:0; max-width:100%; }
+.chat-attachment { background:#271d2f; border:1px solid #51375e; border-radius:12px; padding:8px; margin-bottom:8px; display:flex; align-items:center; gap:12px; }
+.chat-attachment img { width:64px; height:64px; object-fit:contain; border-radius:8px; }
+.chat-attachment .check { flex:1; font-size:.8rem; line-height:1.4; margin:0; }
+@media (max-width:620px) {
+  .chat-config span { display:none; }
+  .chat-setup .lab-picker { display:grid; grid-template-columns:minmax(0,1fr); }
+  .composer { gap:3px; }
+}

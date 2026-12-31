@@ -87,7 +87,8 @@ function Parameters({frame, restore, edit, busy}: {
   </section>;
 }
 
-export function LocalGallery({active,refresh,demo, restore, openStudio}: {
+export function LocalGallery({active,refresh,demo, restore, openStudio, attach}: {
+  attach?:(file:string)=>void;
   active:Character|null;refresh:()=>Promise<unknown>;demo:ReactNode;restore:(value:Restore)=>void;openStudio:()=>void}) {
   const [tab,setTab]=useState('studio');
   const tests=tab==='tests';
@@ -239,6 +240,8 @@ export function LocalGallery({active,refresh,demo, restore, openStudio}: {
           <button className="icon-btn" aria-label="Закрыть" onClick={close}><X size={20}/></button>
         </div></header>
         {alert}
+        {attach && current && !compare && !full && <button className="button subtle small"
+          onClick={()=>{close();attach(source(current,tests));}}>Прикрепить в чат · {active?.name}</button>}
         {anchor && current && !full && <section className="series-review">
           {['Узнаю персонажа','Сцена соблюдена'].map(title=>{
             const values=Object.values(reviews).map(item=>item[title]).filter(Boolean);

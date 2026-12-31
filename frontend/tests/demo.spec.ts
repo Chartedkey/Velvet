@@ -1847,3 +1847,86 @@ test('photo failure keeps analysis, allows editing the failed step and forgets s
   expect(calls[1]).toMatchObject({retry,routes:[{vision,reply:second,settings:{reply:{num_predict:1024,thinking:'off'}}}],
     message:'Что думаешь о свете?'});
 });
+
+test('character dialogue chooses local models, previews a photo and follows up in the same chat', async ({page})=>{
+  const model='example:local', vision='vision:local';
+  let config: {model:string;vision:string}|null=null;
+  const messages:{id:string;role:string;content:string;photo_id?:string;provider:string;created_at:string;source?:string}[]=[];
+  const sent: {content:string;model:string;photo?:string;consent?:boolean}[]=[];
+  await page.route('**/api/v1/lab',route=>route.fulfill({json:{enabled:true,preferences:{monitor:false,selection:model},
+    state:'idle',queue:[],gpu:{source:'nvml',total:12288,free:9920},owned:{}}}));
+  await page.route('**/api/v1/engines/ollama/models',route=>route.fulfill({
+    json:{catalog:{models:[model,vision].map(name=>({name,bytes:1024}))}}}));
+  await page.route('**/api/v1/chat/settings',route=>{
+    const body=route.request().postDataJSON();
+    expect(body.persona_id).toBeTruthy();
+    config=body.model?body:null;
+    return route.fulfill({json:config});
+  });
+  await page.route('**/api/v1/state', async route=>{
+    const response=await route.fetch();
+    const data=await response.json();
+    if(!data.messages) return route.fulfill({response});
+    return route.fulfill({json:{...data,chat:config,messages:[...data.messages,...messages]}});
+  });
+  await page.route('**/api/v1/messages',route=>{
+    const body=route.request().postDataJSON();
+    sent.push(body);
+    const id=String(sent.length);
+    const meta={created_at:new Date().toISOString(),provider:'ollama'};
+    messages.push({...meta,id,role:'user',content:body.content,photo_id:body.photo?'fixture':undefined});
+    messages.push({...meta,id:'r'+id,role:'assistant',content:body.photo?'Какие яркие краски!':'Мне нравится синий.',source:id});
+    return route.fulfill({json:{id,kind:'chat',local:true,status:'running',text:''}});
+  });
+  await page.route('**/api/v1/jobs/*/events',route=>{
+    const id=route.request().url().split('/').at(-2);
+    return route.fulfill({contentType:'text/event-stream',
+      body:'data: '+JSON.stringify({id,kind:'chat',local:true,status:'completed',text:''})+'\n\n'});
+  });
+  await page.route('**/api/v1/messages/1/photo',async route=>route.fulfill({
+    contentType:'image/webp',body:await readFile('public/portrait.webp')}));
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await page.getByRole('button',{name:'Модели чата'}).click();
+  const dialog=page.getByRole('dialog',{name:'Модели чата'});
+  await dialog.getByText('Обновить список',{exact:true}).click();
+  await dialog.getByLabel('Модель зрения').selectOption(vision);
+  await dialog.getByText('Включить Ollama').click();
+  await expect(page.getByText('Ollama · '+model)).toBeVisible();
+  await page.getByLabel('Фотография для чата').setInputFiles('public/portrait.webp');
+  const send=page.getByRole('button',{name:'Отправить',exact:true});
+  await expect(page.getByAltText('Фото перед отправкой')).toBeVisible();
+  await expect(send).toBeDisabled();
+  await page.getByLabel(/У меня есть право/).check();
+  await send.click();
+  await expect(page.getByText('Какие яркие краски!')).toBeVisible();
+  expect(sent[0]).toMatchObject({content:'',model,consent:true,photo:expect.any(String)});
+  await page.getByRole('textbox',{name:'Сообщение'}).fill('А какой цвет тебе нравится?');
+  await send.click();
+  await expect(page.getByText('Мне нравится синий.')).toBeVisible();
+  expect(sent[1].photo).toBeUndefined();
+  await page.setViewportSize({width:1280,height:720});
+  await expect(page.getByText('Мне нравится синий.')).toBeInViewport();
+  await page.setViewportSize({width:1440,height:1040});
+  await expect(page.getByText('Мне нравится синий.')).toBeInViewport();
+  await page.screenshot({path:'../docs/screenshots/local-dialogue.png'});
+  await page.route('**/api/v1/gallery?*',r=>r.fulfill({json:{skipped:0,items:[
+    {id:'sample',title:'Снимок',created:1798459200,characters:[],favorite:false},
+  ]}}));
+  await page.route('**/api/v1/gallery/sample',r=>r.fulfill({json:{recipe:null}}));
+  for (const url of ['gallery/sample/thumbnail?*','studio/images/sample']) {
+    await page.route('**/api/v1/'+url,async r=>r.fulfill({contentType:'image/webp',body:await readFile('public/portrait.webp')}));
+  }
+  await nav(page,'Галерея');
+  await page.getByRole('button',{name:'Открыть · Снимок'}).click();
+  await page.getByRole('button',{name:'Прикрепить в чат · Алиса'}).click();
+  await expect(page.getByAltText('Фото перед отправкой')).toBeVisible();
+  expect(sent).toHaveLength(2);
+  await expect(send).toBeDisabled();
+  await page.getByRole('button',{name:'Убрать фото'}).click();
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(()=>page.locator('main.chat').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.getByRole('button',{name:'Модели чата'}).click();
+  await dialog.getByText('Вернуться в демо').click();
+  await expect(page.getByRole('button',{name:'Прикрепить фото'})).toHaveCount(0);
+});

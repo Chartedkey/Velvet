@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChatSetup } from './chatSetup';
+import { readPhoto } from './faceDetail';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowRight, ArrowUp, Camera, ChevronDown, Coffee, Copy, FlaskConical, Images, Menu, MessageCircle,
@@ -62,6 +64,12 @@ function App() {
   const draftOwner = useRef<string | undefined>(undefined);
   const streams = useRef(new Map<string, EventSource>());
   const refreshNumber = useRef(0);
+  const [chatSetup,setChatSetup] = useState(false);
+  const [attachment,setAttachment] = useState('');
+  const [consent,setConsent] = useState(false);
+  const [reading,setReading] = useState(false);
+  const [preview,setPreview] = useState('');
+  const photoInput = useRef<HTMLInputElement>(null);
   const sendId = useRef<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -127,9 +135,17 @@ function App() {
     setDraft(activePersona ? readDraft('velvet-chat-draft-' + activePersona, legacy) : '');
     if (activePersona) localStorage.removeItem('velvet-chat-draft');
     setImage(emptyImage);
+    setChatSetup(false); setAttachment(''); setConsent(false); setPreview('');
   }, [activePersona]);
   const streamText = chatJob?.text;
-  useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }); }, [messages, streamText, page]);
+  useEffect(() => { bottom.current?.scrollIntoView({ block: 'end' }); }, [messages, streamText, page, attachment]);
+  useEffect(()=>{
+    const log=bottom.current?.parentElement;
+    if (!log) return;
+    const observer=new ResizeObserver(()=>bottom.current?.scrollIntoView({block:'end'}));
+    observer.observe(log);
+    return ()=>observer.disconnect();
+  },[activePersona,page]);
 
   function go(destination: Page) { setPage(destination); setMenu(false); setDemoReplay(false); }
   function changeDraft(next: string) {
@@ -159,14 +175,32 @@ function App() {
     return job;
   }
 
+  const local = state?.chat;
+  function clearPhoto() {
+    setAttachment(''); setConsent(false); sendId.current = null;
+  }
+
+  async function attach(file:File|string) {
+    if (reading || sending || !local) return;
+    setReading(true); setError('');
+    try {
+      const photo = await readPhoto(file,16000000);
+      if (draftOwner.current !== activePersona) return;
+      clearPhoto(); setAttachment(photo.url); go('chat');
+    } catch { setError('Выберите доступный PNG, JPEG или WebP до 8 МиБ и 16 Мп.'); }
+    finally { setReading(false); }
+  }
+
+  const canSend = !sending && !reading && (attachment ? !!local && consent : !!draft.trim());
   async function send(content: string) {
-    if (!content.trim() || sending || chatJob) return;
+    if (!canSend || chatJob) return;
     setSending(true);
     const id = sendId.current ?? crypto.randomUUID();
     sendId.current = id;
     try {
-      await enqueue('/messages', { content, request_id: id });
-      changeDraft('');
+      await enqueue('/messages', { content, request_id: id, persona_id:activePersona, model:local?.model,
+        ...(attachment ? {photo:attachment.split(',')[1], consent} : {}) });
+      clearPhoto(); changeDraft('');
       sendId.current = null;
       await refresh();
     } catch (issue) { showError(issue); }
@@ -189,7 +223,13 @@ function App() {
   const lab = useLab(!!state, page === 'lab' || page === 'studio');
   const studio = page === 'studio' && !demoReplay && lab.snapshot?.enabled !== false;
   const character = state?.character;
-  const narrow = window.matchMedia('(max-width: 480px)').matches;
+  const [narrow,setNarrow] = useState(()=>window.matchMedia('(max-width: 480px)').matches);
+  useEffect(()=>{
+    const query = window.matchMedia('(max-width: 480px)');
+    const sync = () => { setNarrow(query.matches); setMobilePanel(false); };
+    query.addEventListener('change',sync);
+    return ()=>query.removeEventListener('change',sync);
+  },[]);
   const panelOpen = narrow ? mobilePanel : !!state?.settings.panel;
   function togglePanel() {
     if (narrow) setMobilePanel(!mobilePanel);
@@ -199,6 +239,7 @@ function App() {
   const onWizardBack = () => go(character ? 'profile' : 'welcome');
   const file = (id: string) => state?.media.find(media => media.id === id);
   const latest = state?.messages.at(-1);
+  const deletedPhotos = new Set(state?.messages.filter(m=>m.photo_deleted).map(m=>m.id));
   const time = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   const demoGallery = state && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
         replay={params => { setImage({ ...params, simulate_oom: false, in_chat: false }); go('studio'); setDemoReplay(true); }} />;
@@ -230,7 +271,7 @@ function App() {
       <header className="topbar">
         <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
         <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
-        <span className="pill top-pill"><Sparkles size={13} /> {page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
+        <span className="pill top-pill"><Sparkles size={13} /> {page==='chat' && local ? 'Локальный чат' : page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
         {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
           onClick={togglePanel}><PanelRight size={19} /></button>}
       </header>
@@ -256,7 +297,7 @@ function App() {
           go('chat');
         }} />}
       {state && page === 'gallery' && (lab.snapshot?.enabled ?
-        <LocalGallery active={state.character} refresh={refresh} demo={demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
+        <LocalGallery active={state.character} attach={local && !reading && !sending && !attachment ? file=>void attach(file) : undefined} refresh={refresh} demo={demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
         lab.snapshot ? demoGallery : <p>{lab.issue || 'Открываем Галерею…'}</p>)}
       {state && page === 'settings' && <SettingsView state={state} save={updateSettings} reset={() => {
         void mutate('/state', 'DELETE').then(ok => {
@@ -280,7 +321,9 @@ function App() {
         <main className="chat">
           <div className="chat-head">
             <img className="avatar" src={portrait(character)} alt="" />
-            <div><h1>{character.name}</h1><p><span className="status-dot" /> Демо-персонаж</p></div>
+            <div className="chat-name"><h1>{character.name}</h1><p title={local?.model}><span className="status-dot" /> {local ? 'Ollama · '+local.model : 'Демо-персонаж'}</p></div>
+            {(lab.snapshot?.enabled || local) && <button className="button subtle small chat-config" aria-label="Модели чата"
+              disabled={sending || !!chatJob || reading} onClick={()=>setChatSetup(true)}><Settings2 size={16}/><span>Модели чата</span></button>}
             <button className="icon-btn" aria-label="Открыть профиль" onClick={() => go('profile')}><UserRound size={19} /></button>
           </div>
           <div className="conversation" role="log" aria-label="Сообщения">
@@ -290,14 +333,24 @@ function App() {
               <div className="message-body">
                 <div className="message-meta"><strong>{message.role === 'assistant' ? character.name : 'Вы'}</strong><time>{time(message.created_at)}</time></div>
                 <div className="bubble">{message.content}
+                  {message.photo_id && <button className="message-image" onClick={()=>setPreview(message.id)}>
+                    <img loading="lazy" onLoad={e=>{
+                      const log = bottom.current?.parentElement;
+                      if(log && log.scrollHeight-log.scrollTop-log.clientHeight <= e.currentTarget.height+24)
+                        bottom.current?.scrollIntoView({block:'end'});
+                    }} src={API+'/messages/'+message.id+'/photo'} alt="Фото в чате"/></button>}
+                  {message.photo_deleted && <p className="muted fine">Фото удалено</p>}
+                  {message.limited && <p className="muted fine">Достигнут лимит ответа</p>}
                   {message.media_id && (file(message.media_id) ? <button className="message-image" onClick={() => go('gallery')}>
                     <img src={file(message.media_id)?.url} alt={file(message.media_id)?.parameters.prompt} /></button>
                     : <p className="muted fine">Иллюстрация удалена из галереи.</p>)}
                 </div>
                 <div className="message-tools">
-                  <button className="icon-btn" title="Копировать" aria-label="Копировать сообщение"
-                    onClick={() => void navigator.clipboard.writeText(message.content).then(() => setNotice('Сообщение скопировано.')).catch(showError)}><Copy size={14} /></button>
-                  {(message.source || (message.role === 'user' && latest?.id === message.id)) && <button className="icon-btn" title="Повторить ответ"
+                  {message.content && <button className="icon-btn" title="Копировать" aria-label="Копировать сообщение"
+                    onClick={() => void navigator.clipboard.writeText(message.content).then(() => setNotice('Сообщение скопировано.')).catch(showError)}><Copy size={14} /></button>}
+                  {!message.photo_deleted && (local ? latest?.id===message.id && (message.source || message.role==='user')
+                    : message.provider!=='ollama' && (message.source || (message.role==='user' && latest?.id===message.id))) &&
+                    !(message.source && deletedPhotos.has(message.source)) && <button className="icon-btn" title="Повторить ответ"
                     aria-label="Повторить ответ" disabled={!!chatJob || sending} onClick={() => {
                       setSending(true);
                       void enqueue('/messages/' + message.id + '/retry').catch(showError).finally(() => setSending(false));
@@ -306,33 +359,47 @@ function App() {
               </div>
             </article>)}
             {chatJob && <article className="message assistant"><img className="avatar" src={portrait(character)} alt="" />
-              <div className="message-body"><div className="message-meta"><strong>{character.name}</strong><span>Демо-ответ</span></div>
-                <div className="bubble streaming">{chatJob.text || (chatJob.status === 'queued' ? 'В очереди…' : 'Печатает…')}</div></div></article>}
+              <div className="message-body"><div className="message-meta"><strong>{character.name}</strong><span>{chatJob.local ? 'Ollama' : 'Демо-ответ'}</span></div>
+                <div className="bubble streaming">{chatJob.stage==='stopping' ? 'Останавливаю…' : chatJob.stage==='vision' ? 'Рассматривает фото…' :
+                  chatJob.text || (chatJob.status === 'queued' ? 'В очереди…' : 'Печатает…')}</div></div></article>}
             <div ref={bottom} />
           </div>
           <div className="composer-wrap">
             <div className="chips suggestions">
               <button onClick={() => changeDraft('Как прошёл твой день?')}><MessageCircle size={14} /> Как прошёл день?</button>
               <button onClick={() => changeDraft('Расскажи о любимом кафе')}><Coffee size={14} /> О любимом кафе</button>
-              <button onClick={() => imagePrompt('Кофе у дождливого окна')}><Sparkles size={14} /> Создать сцену</button>
+              <button onClick={() => imagePrompt('Кофе у дождливого окна')}><Sparkles size={14} /> Создать сцену{local?' · демо':''}</button>
             </div>
+            {attachment && <div className="chat-attachment">
+              <img src={attachment} alt="Фото перед отправкой"/>
+              <label className="check"><input type="checkbox" checked={consent} disabled={sending}
+                onChange={e=>setConsent(e.target.checked)}/>У меня есть право использовать фото. Сохранить копию в чате.</label>
+              <button className="icon-btn" aria-label="Убрать фото" disabled={sending} onClick={clearPhoto}><X size={17}/></button>
+            </div>}
+            {reading && <small role="status">Подготовка фото…</small>}
             <form className="composer" onSubmit={event => { event.preventDefault(); void send(draft); }}>
               <button type="button" className="icon-btn" aria-label="Иллюстрация из чата" onClick={() => imagePrompt()}><Images size={21} /></button>
-              <textarea rows={1} aria-label="Сообщение" placeholder="Напишите сообщение…" maxLength={4000} value={draft}
+              {local && <>
+                <input ref={photoInput} hidden type="file" aria-label="Фотография для чата" accept="image/png,image/jpeg,image/webp"
+                  onChange={e=>{ const file=e.target.files?.[0]; e.target.value=''; if(file) void attach(file); }}/>
+                <button className="icon-btn" type="button" aria-label="Прикрепить фото" title="Прикрепить фото"
+                  disabled={sending||reading} onClick={()=>photoInput.current?.click()}><Camera size={20}/></button>
+              </>}
+              <textarea rows={1} disabled={sending} aria-label="Сообщение" placeholder={attachment?'Добавьте подпись по желанию…':'Напишите сообщение…'} maxLength={4000} value={draft}
                 onChange={event => changeDraft(event.target.value)} onKeyDown={event => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(draft); }
                 }} />
               {chatJob ? <button className="send" type="button" aria-label="Остановить ответ" onClick={() => cancel(chatJob.id)}><Square size={16} fill="currentColor" /></button>
-                : <button className="send" aria-label="Отправить" disabled={!draft.trim() || sending}><ArrowUp size={21} /></button>}
+                : <button className="send" aria-label="Отправить" disabled={!canSend}><ArrowUp size={21} /></button>}
             </form>
-            <small>Демо-ответы создаёт MockProvider. Диалог хранится локально.</small>
+            <small>{local ? 'Локальный чат · фото и сообщения сохраняются на компьютере' : 'Демо-ответы создаёт MockProvider. Диалог хранится локально.'}</small>
           </div>
         </main>
         {panelOpen && <aside className="character-panel">
           <div className="panel-title"><span>Персонаж</span><button className="icon-btn" aria-label="Свернуть панель"
             onClick={togglePanel}><PanelRight size={17} /></button></div>
           <div className="portrait-card"><img src={portrait(character)} alt={character.references.length ? 'Локальный референс' : 'Демонстрационный портрет'} />
-            <div><span className="pill"><span /> ДЕМО</span><h2>{character.name}, {character.age}</h2><p>{character.relationship || 'Ваш персонаж'}</p></div>
+            <div><span className="pill"><span /> {local ? 'OLLAMA' : 'ДЕМО'}</span><h2>{character.name}, {character.age}</h2><p>{character.relationship || 'Ваш персонаж'}</p></div>
           </div>
           <p className="character-description">{character.biography || character.appearance || 'Дополните анкету персонажа в профиле.'}</p>
           <button className="button subtle full" onClick={() => go('profile')}><UserRound size={16} /> Открыть профиль <ArrowRight size={15} /></button>
@@ -345,7 +412,17 @@ function App() {
           </div>
         </aside>}
       </div>}
-      {imageDialog && <Modal title="Иллюстрация из чата" close={() => setImageDialog(false)}>
+      {chatSetup && activePersona && <ChatSetup persona={activePersona} config={local}
+        preferred={lab.snapshot?.enabled ? lab.snapshot.preferences.selection : null}
+        saved={async()=>{clearPhoto(); await refresh();}} close={()=>setChatSetup(false)}/>}
+      {preview && <Modal title="Фото в переписке" close={()=>setPreview('')}>
+        <img className="modal-media" src={API+'/messages/'+preview+'/photo'} alt="Снимок в переписке"/>
+        <button className="button subtle" disabled={!!chatJob || sending} onClick={()=>{
+          if(window.confirm('Удалить фото и его техническое описание? Сообщения и ответы останутся в чате.'))
+            void mutate('/messages/'+preview+'/photo','DELETE').then(ok=>{if(ok)setPreview('');});
+        }}>Удалить фото</button>
+      </Modal>}
+      {imageDialog && <Modal title={local?'Иллюстрация из чата · демо':'Иллюстрация из чата'} close={() => setImageDialog(false)}>
         {!image.prompt && latest && <button className="button subtle small" onClick={() => setImage({ ...image,
           prompt: 'Нейтральная сцена по теме разговора: ' + latest.content.slice(0, 180),
         })}>Использовать контекст чата</button>}

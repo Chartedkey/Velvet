@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -42,8 +42,18 @@ class Character(Input):
 
 
 class Message(Input):
-    content: Text
     request_id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9-]{1,64}$")]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
+    persona_id: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, max_length=256)
+    photo: str | None = Field(default=None, min_length=4, max_length=11184812, repr=False)
+    consent: StrictBool = False
+
+    @model_validator(mode="after")
+    def valid(self):
+        if not (self.content or self.photo) or self.photo and not self.consent:
+            raise ValueError
+        return self
 
 
 class ImageRequest(Input):

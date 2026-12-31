@@ -70,7 +70,7 @@ export function ModelList({ catalog, selected, disabled, select }: {
         <span>{model.loaded === null ? 'Статус неизвестен' : model.loaded ? 'В памяти' : 'На диске'}</span>
       </li>)}
     </ul>
-    <p className="muted fine">Выбор доступен в разделе «Тестирование ИИ». Чат с персонажем работает в деморежиме.</p>
+    <p className="muted fine">Выбор доступен в разделе «Тестирование ИИ». Для персонажа выберите «Модели чата» в переписке.</p>
     {selected && !missing && caps[selected]?.vision && caps[selected]?.text &&
       <VisionCheck key={selected} model={selected} disabled={disabled}/>}
     {selected && <button className="button subtle small" disabled={disabled} onClick={() => select(null)}>Сбросить выбор</button>}

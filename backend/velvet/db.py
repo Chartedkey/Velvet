@@ -60,6 +60,8 @@ def scope(connection, collection, statement, *, all_personas=False):
 def records(connection, collection, *, all_personas=False):
     table = tables[collection]
     statement = scope(connection, collection, select(table.c.data), all_personas=all_personas)
+    if collection == "media":
+        statement = statement.where(table.c.data["kind"].as_string().is_distinct_from("chat_photo"))
     return list(connection.scalars(statement.order_by(table.c.id)))
 
 

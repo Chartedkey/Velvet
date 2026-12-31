@@ -240,6 +240,17 @@ def png(image):
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def normalize_photo(raw, *, limit=LIMIT):
+    if not raw or len(raw) > limit:
+        raise ValueError
+    with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
+        if image.width * image.height > 16_000_000 or getattr(image, "n_frames", 1) != 1:
+            raise ValueError
+        pixels = ImageOps.exif_transpose(image).convert("RGB")
+        pixels.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+        return png(pixels)
+
+
 def challenge():
     colors = {"red": "#e02020", "green": "#10a030", "blue": "#1050ff", "yellow": "#ffdd00"}
     left, right = secrets.SystemRandom().sample(list(colors), 2)
@@ -313,14 +324,7 @@ class Session(StrictModel):
                 raw = gallery.portrait_source(storage, self.frame)
             else:
                 raw = base64.b64decode(self.data, validate=True)
-                if len(raw) > LIMIT:
-                    raise ValueError
-            with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
-                if image.width * image.height > 16_000_000 or getattr(image, "n_frames", 1) != 1:
-                    raise ValueError
-                pixels = ImageOps.exif_transpose(image).convert("RGB")
-                pixels.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-                self._image = png(pixels)
+            self._image = normalize_photo(raw, limit=gallery.IMAGE_LIMIT if self.frame else LIMIT)
             self.data = None
             scope = self.model_dump_json(exclude={"retry", "routes", "data"}).encode()
             fingerprint = hashlib.sha256(scope + self._image.encode("ascii")).digest()

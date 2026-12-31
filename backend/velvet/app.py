@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from . import ollama_import
+from . import dialogue, ollama_import
 from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
@@ -127,7 +127,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             cookie = request.cookies.get("velvet_session", "")
             if not secrets.compare_digest(cookie, token):
                 return JSONResponse({"code": "session", "message": "Обновите локальную сессию."}, 401)
-        if request.method == "POST" and request.url.path in (prefix + "/lab/appearance", prefix + "/lab/reactions"):
+        if request.method == "POST" and request.url.path in (prefix + "/lab/appearance", prefix + "/lab/reactions", prefix + "/messages"):
             length = request.headers.get("content-length", "")
             if not length.isascii() or not length.isdigit() or len(length) > 9 or int(length) > 11 * 1024**2:
                 return JSONResponse({"code": "size", "message": "Выберите одно фото до 8 МиБ."}, 413)
@@ -168,11 +168,11 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     def state():
         with app.state.engine.connect() as connection:
             connection.exec_driver_sql("BEGIN")
-            messages = records(connection, "messages")
-            archived = {item.get("supersedes") for item in messages}
+            messages = dialogue.visible(connection)
             return {
                 "character": legacy_profile(current(connection)),
-                "messages": [item for item in messages if item["id"] not in archived],
+                "chat": dialogue.settings(connection),
+                "messages": [{k: v for k, v in item.items() if k != "description"} for item in messages],
                 "memories": records(connection, "memories"),
                 "media": records(connection, "media"),
                 "references": [summarize(item) for item in records(connection, "references")],
@@ -192,6 +192,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             if not character.confirmed:
                 fail("confirm_profile", "Подтвердите изменение ключевых полей профиля.", 409)
         if overwrite:
+            if active_id(connection):
+                remove(connection, "settings", "chat:" + active_id(connection))
             for collection in ("versions", "messages", "memories", "media", "jobs"):
                 remove(connection, collection)
         if previous and not overwrite:
@@ -458,29 +460,110 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         profile = (get(connection, "settings", "local") or DEFAULTS)["profile"]
         return app.state.jobs.create(connection, kind, params, profile)
 
+    @app.put(prefix + "/chat/settings")
+    async def chat_settings(body: dialogue.ChatSettings):
+        with app.state.engine.begin() as connection:
+            ensure_idle(connection)
+            if active_id(connection) != body.persona_id:
+                fail("persona", "Откройте настройки текущего персонажа.", 409)
+            key = "chat:" + body.persona_id
+            if body.model:
+                if not app.state.jobs.resources:
+                    fail("desktop", "Для локального чата нужен Velvet для Windows.", 409)
+                put(connection, "settings", {"id": key, **body.model_dump()})
+            else:
+                remove(connection, "settings", key)
+            return dialogue.settings(connection)
+
+    def queue_chat(connection, source, config, photo, supersedes=None, request_id=None):
+        prepared = None
+        if config:
+            jobs = app.state.jobs
+            if not jobs.resources or jobs.resources.state == "blocked":
+                fail("resources", "Проверьте доступность движка и выгрузку памяти в «Тестирование ИИ».", 409)
+            if jobs.cancels or jobs.dialogues:
+                fail("busy", "Дождитесь завершения задачи ИИ или остановите её.", 409)
+            persona = require_persona(connection)
+            options, _ = persona_settings(persona)
+            try:
+                prepared = dialogue.prepare(connection, persona, options, source, config, photo)
+            except EngineError as error:
+                fail("chat", str(error), 409)
+            params = {"local": True, "source": source["id"], "supersedes": supersedes}
+        else:
+            params = chat_params(connection, source, supersedes)
+        if request_id:
+            params["request_id"] = request_id
+        return new_job(connection, "chat", params), prepared
+
     @app.post(prefix + "/messages")
     async def send(body: Message):
+        photo = None
+        if body.photo:
+            try:
+                raw = base64.b64decode(body.photo, validate=True)
+                photo = await asyncio.to_thread(reactions.normalize_photo, raw)
+            except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+                fail("photo", "Выберите статичный PNG, JPEG или WebP до 8 МиБ и 16 Мп.")
         with app.state.engine.begin() as connection:
+            config = dialogue.settings(connection)
+            if ((body.persona_id or config) and active_id(connection) != body.persona_id
+                    or body.model != (config or {}).get("model") or photo and not config):
+                fail("changed", "Персонаж или модель изменились. Обновите чат перед отправкой.", 409)
             existing = next((job for job in records(connection, "jobs")
                              if job["params"].get("request_id") == body.request_id), None)
             if existing:
                 return public_job(existing)
-            source = put(connection, "messages", {
-                "id": identifier(), "content": body.content, "role": "user", "created_at": stamp(),
-            })
-            job = new_job(connection, "chat", {**chat_params(connection, source), "request_id": body.request_id})
-        app.state.jobs.schedule(job)
+            if config:
+                ensure_idle(connection)
+            item = {"id": identifier(), "content": body.content, "role": "user", "created_at": stamp()}
+            if config:
+                item["provider"] = "ollama"
+            if photo:
+                item["photo_id"] = identifier()
+                put(connection, "media", {"id": item["photo_id"], "kind": "chat_photo", "data": photo})
+            source = put(connection, "messages", item)
+            job, prepared = queue_chat(connection, source, config, photo, request_id=body.request_id)
+        app.state.jobs.schedule(job, prepared)
         return public_job(job)
+
+    @app.get(prefix + "/messages/{message_id}/photo")
+    def message_photo(message_id: str):
+        with app.state.engine.connect() as connection:
+            msg = required(connection, "messages", message_id)
+            data = required(connection, "media", msg.get("photo_id", ""))
+            return Response(base64.b64decode(data["data"]), media_type="image/png")
+
+    @app.delete(prefix + "/messages/{message_id}/photo")
+    async def delete_photo(message_id: str):
+        with app.state.engine.begin() as connection:
+            ensure_idle(connection)
+            msg = required(connection, "messages", message_id)
+            if not msg.get("photo_id"):
+                fail("photo", "Фото не найдено.", 404)
+            remove(connection, "media", msg.pop("photo_id"))
+            put(connection, "messages", {**msg, "photo_deleted": True})
+            for reply in records(connection, "messages"):
+                if reply.get("source") == message_id and "description" in reply:
+                    reply.pop("description")
+                    put(connection, "messages", reply)
+        return {"deleted": True}
 
     @app.post(prefix + "/messages/{message_id}/retry")
     async def retry_message(message_id: str):
         with app.state.engine.begin() as connection:
             message = required(connection, "messages", message_id)
             source = required(connection, "messages", message["source"]) if message.get("source") else message
-            if source["role"] != "user":
+            config = dialogue.settings(connection)
+            if source["role"] != "user" or source.get("photo_deleted"):
                 fail("retry", "Для этого сообщения нет исходного запроса.")
-            job = new_job(connection, "chat", chat_params(connection, source, message_id if message.get("source") else None))
-        app.state.jobs.schedule(job)
+            if config or source.get("provider") == "ollama":
+                ensure_idle(connection)
+                if not config or dialogue.visible(connection)[-1]["id"] != message_id:
+                    fail("retry", "Включите локальную модель и повторите только последнюю реплику.", 409)
+            photo = required(connection, "media", source["photo_id"])["data"] if source.get("photo_id") else None
+            job, prepared = queue_chat(connection, source, config, photo, message_id if message.get("source") else None)
+        app.state.jobs.schedule(job, prepared)
         return public_job(job)
 
     @app.post(prefix + "/images/jobs")
@@ -516,18 +599,21 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     async def cancel(job_id: str):
         with app.state.engine.connect() as connection:
             required(connection, "jobs", job_id)
-        return {"cancelled": bool(app.state.jobs.update(job_id, status="cancelled"))}
+        return {"cancelled": app.state.jobs.cancel(job_id)}
 
     @app.patch(prefix + "/media/{media_id}")
     async def favorite(media_id: str, favorite: bool):
         with app.state.engine.begin() as connection:
             media = required(connection, "media", media_id)
+            if media.get("kind") == "chat_photo":
+                fail("photo", "Фотография доступна только в чате.", 404)
             return put(connection, "media", {**media, "favorite": favorite})
 
     @app.delete(prefix + "/media/{media_id}")
     async def delete_media(media_id: str):
         with app.state.engine.begin() as connection:
-            required(connection, "media", media_id)
+            if required(connection, "media", media_id).get("kind") == "chat_photo":
+                fail("photo", "Удалите фотографию из чата.", 409)
             remove(connection, "media", media_id)
         return {"deleted": True}
 
@@ -1068,6 +1154,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
 
     @app.delete(prefix + "/state")
     async def clear_state():
+        if app.state.jobs.dialogues:
+            fail("busy", "Сначала остановите ответ персонажа.", 409)
         with app.state.engine.begin() as connection:
             for collection in COLLECTIONS:
                 remove(connection, collection, all_personas=True)

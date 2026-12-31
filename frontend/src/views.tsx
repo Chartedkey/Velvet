@@ -272,7 +272,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
     <section className="surface form-section">
       <h2>Движки и данные</h2>
       <dl className="diagnostics">
-        <dt>Чат и изображения</dt><dd>Mock · демонстрационный режим</dd>
+        <dt>Чат и изображения</dt><dd>{state.chat ? 'Чат · локальная Ollama' : 'Чат · демонстрационный режим'}</dd>
         <dt>Язык</dt><dd>Русский</dd>
         <dt>Облачные запросы</dt><dd>Выключены · $0 из $15/месяц</dd>
         <dt>Импорт из резервной копии</dt><dd>При запуске Windows-версии, если база отсутствует</dd>

@@ -5,6 +5,7 @@ from contextlib import suppress
 
 import httpx
 
+from ..dialogue import Dialogue
 from ..engine_catalog import local_ollama_name, ollama_entries
 from ..engine_runtime import owns_listener
 from ..engines import EngineError
@@ -238,7 +239,7 @@ class ResourceManager:
                 body.think = body.thinking == "on"
             elif body.thinking == "on":
                 raise EngineError("Модель не подтвердила поддержку размышления. Выберите «Авто».")
-        elif (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison")) and isinstance(caps, list) and "thinking" in caps:
+        elif (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison") or job.get("conversation")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
         return digest, size, block_count(info) if self.engines.preferences.ollama_ram else None
 
@@ -294,7 +295,7 @@ class ResourceManager:
         if isinstance(body, PhotoTurn):
             hint = "Освободите VRAM или выберите меньшую модель. Резерв сохранён."
         retry_memory = not rows and (isinstance(body, (PhotoTurn, Draft, PhotoDraft))
-                                     or job.get("benchmark") or job.get("comparison")
+                                     or job.get("benchmark") or job.get("comparison") or job.get("conversation")
                                      or job.get("phase") == "releasing")
         while True:
             try:
@@ -338,7 +339,7 @@ class ResourceManager:
         self.resident = (*requested, layers)
         record(self.storage, "resources", "load")
         start = time.monotonic()
-        if not (isinstance(body, PhotoTurn) and rows):
+        if not (rows and (isinstance(body, PhotoTurn) or job.get("conversation"))):
             result = await ollama.call(api, "/api/generate", {
                 "model": name, "stream": False, "keep_alive": 120,
                 "options": options,
@@ -472,6 +473,9 @@ class ResourceManager:
                 if cancel.is_set():
                     return
                 async with ollama.client() as api:
+                    if isinstance(body, Dialogue):
+                        await body.run(self, api, job["id"])
+                        return
                     model = None
                     if isinstance(body, (Draft, PhotoDraft)) or job.get("comparison") or job.get("calibrate"):
                         model = await self.prepare_prompt(api, body, job, cancel)

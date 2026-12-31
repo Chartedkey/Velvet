@@ -30,7 +30,7 @@ type Test = Reading & { gallery_warning?:boolean; original?: string; detected_cr
 const labels: Record<string, string> = { checkpoint: 'Checkpoint', diffusion_model: 'Модель диффузии',
   text_encoder: 'Текстовый энкодер', vae: 'VAE', width: 'Ширина', height: 'Высота', steps: 'Шаги', cfg: 'CFG',
   seed: 'Seed', sampler: 'Сэмплер', scheduler: 'Планировщик', clip_skip: 'Слой CLIP' };
-const stages: Record<string, string> = { queued: 'Ожидание в очереди', starting: 'Подготовка', comfy_start: 'Запуск ComfyUI',
+const stages: Record<string, string> = { waiting_vram: 'Ожидание освобождения видеопамяти', queued: 'Ожидание в очереди', starting: 'Подготовка', comfy_start: 'Запуск ComfyUI',
   detecting: 'Поиск лица на сцене', preparing_patch: 'Подготовка области лица', compositing: 'Сохранение обработанного кадра',
   face_check: 'Проверка файлов IP-Adapter и CLIP Vision', checking: 'Проверка компонентов и памяти', rendering: 'Генерация', saving: 'Получение PNG',
   releasing: 'Освобождение памяти', cancelled: 'Тест остановлен', failed: 'Тест не завершён', completed: 'Изображение готово' };
@@ -434,7 +434,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
             <option value="conserve">Экономия VRAM · разрешить RAM</option>
           </select></label>
           <small className="muted">{memory === 'gpu' ? 'Весам доступна только видеопамять.' :
-            'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5' : '1') + ' ГиБ.'}
+            'ComfyUI сам распределяет веса. Целевой запас движка — ' + (memory === 'conserve' ? '1,5–2,5' : '1') + ' ГиБ.'}
             {memory === 'conserve' && ' Динамическое распределение VRAM отключено.'}
             {' '}При смене режима Velvet перезапустит свой ComfyUI. С RAM генерация может замедлиться.</small>
           {faceMode && memory === 'gpu' && <small className="lab-alert">IP-Adapter и CLIP Vision требуют дополнительной памяти.

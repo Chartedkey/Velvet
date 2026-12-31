@@ -9,7 +9,7 @@ from ..engine_catalog import local_ollama_name, ollama_entries
 from ..engine_runtime import owns_listener
 from ..engines import EngineError
 from ..support import record
-from . import comfy, ollama
+from . import comfy, memory, ollama
 from .appearance import PhotoDraft
 from .reactions import PhotoTurn, Session
 from .assistant import Draft
@@ -81,6 +81,8 @@ class ResourceManager:
     def __init__(self, engines):
         self.engines = engines
         self.storage = engines.storage
+        self.active_profile = None
+        self.ollama_version = None
         self.monitor = Monitor(self.storage.root)
         self.lock = asyncio.Lock()
         self.state = "idle"
@@ -125,6 +127,8 @@ class ResourceManager:
         if self.current is not None:
             trace(self.current, sample)
         if gpu["source"] == "nvml" and type(gpu.get("free")) is int:
+            if "before_free" in metrics:
+                metrics["used_mib"] = max(metrics.get("used_mib", 0), metrics["before_free"] - gpu["free"])
             metrics["peak_vram"] = max(metrics.get("peak_vram", 0), gpu["total"] - gpu["free"])
         metrics["peak_ram"] = max(metrics.get("peak_ram", 0), sample["ram_total"] - sample["ram_free"])
         return sample
@@ -148,6 +152,28 @@ class ResourceManager:
                 raise SafetyStop("ram_limit", f"Свободно {sample['ram_free']} МиБ RAM. Для смешанной загрузки "
                                  f"с резервом нужно около {RAM_RESERVE + ram_needed} МиБ. Закройте лишние приложения.")
 
+        return sample
+
+    async def wait_capacity(self, job, cancel, needed, hint, reserve, ram):
+        deadline = time.monotonic() + COMFY_MEMORY_WAIT
+        metrics = job["metrics"]
+        try:
+            while not cancel.is_set():
+                try:
+                    return await self.stable(needed, metrics, hint, reserve, ram)
+                except SafetyStop as error:
+                    if error.reason != "preflight":
+                        raise
+                    metrics["shortage_mib"] = needed + reserve - error.free_mib
+                    if metrics["shortage_mib"] > 512 or time.monotonic() >= deadline:
+                        raise
+                    job["phase"] = "waiting_vram"
+                    metrics["memory_rechecks"] = metrics.get("memory_rechecks", 0) + 1
+                    await asyncio.sleep(SAMPLE_INTERVAL)
+        finally:
+            if job["phase"] == "waiting_vram":
+                job["phase"] = "checking"
+
     async def release(self, api):
         self.state = "releasing"
         record(self.storage, "resources", "release")
@@ -166,7 +192,9 @@ class ResourceManager:
                         await asyncio.sleep(SAMPLE_INTERVAL)
                 while True:
                     try:
-                        await self.stable(metrics=self.current["metrics"] if self.current else None)
+                        released = await self.stable(metrics=self.current["metrics"] if self.current else None)
+                        if self.current:
+                            self.current["metrics"]["after_free"] = released["gpu"]["free"]
                         break
                     except SafetyStop as error:
                         if error.reason == "telemetry":
@@ -234,7 +262,7 @@ class ResourceManager:
         digest, size, blocks = model or await self.resolve_model(api, body, job)
         name, metrics = body.model, job["metrics"]
         requested = (name, digest, body.options.num_ctx)
-        if self.resident and (self.resident[:3] != requested or (self.resident[3] is None) != (blocks is None)):
+        if self.resident and (job.get("calibrate") or self.resident[:3] != requested or (self.resident[3] is None) != (blocks is None)):
             job["phase"] = "releasing"
             await self.release(api)
             self.state = "running"
@@ -249,6 +277,15 @@ class ResourceManager:
         visual = 512 if image else 0  # Headroom for the image projector and visual tokens.
         scratch += visual
         needed = visual if rows else weights + scratch
+        key = None
+        if not rows and not blocks and not visual:
+            gpu_info = (await self.sample(metrics))["gpu"]
+            key = memory.profile_key(gpu_info, digest, size, body.options.num_ctx, self.ollama_version)
+            if key:
+                measured = await asyncio.to_thread(memory.profiles, self.storage, key)
+                needed = memory.forecast(needed, measured, job.get("calibrate"))
+                if measured:
+                    metrics["observed_mib"] = measured
         metrics["warm"] = bool(rows)
         metrics["estimated_mib"] = needed
         # VRAM counters can lag behind process exit. Never lower the reserve.
@@ -256,19 +293,27 @@ class ResourceManager:
         hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, (Draft, PhotoDraft)) else None
         if isinstance(body, PhotoTurn):
             hint = "Освободите VRAM или выберите меньшую модель. Резерв сохранён."
-        retry_memory = not rows and isinstance(body, (PhotoTurn, Draft, PhotoDraft))
+        retry_memory = not rows and (isinstance(body, (PhotoTurn, Draft, PhotoDraft))
+                                     or job.get("benchmark") or job.get("comparison")
+                                     or job.get("phase") == "releasing")
         while True:
             try:
                 if blocks and not rows:
                     layers, needed = plan_split(await self.sample(metrics), weights, scratch, blocks)
                     metrics.update(estimated_mib=needed, gpu_layers=layers)
-                await self.stable(needed, metrics, hint, ram_needed=weights + scratch if blocks and not rows else 0)
+                baseline = await self.stable(needed, metrics, hint, ram_needed=weights + scratch if blocks and not rows else 0)
+                if not rows:
+                    metrics["before_free"] = baseline["gpu"]["free"]
+                    metrics.pop("after_free", None)
+                    metrics.pop("shortage_mib", None)
                 break
             except SafetyStop as error:
+                if error.reason == "preflight" and error.free_mib is not None:
+                    metrics["shortage_mib"] = needed + VRAM_RESERVE - error.free_mib
                 if not retry_memory or error.reason != "preflight":
                     raise
                 if time.monotonic() >= deadline:
-                    if not blocks and isinstance(body, Draft) and error.free_mib is not None:
+                    if not blocks and isinstance(body, Draft) and not metrics.get("observed_mib") and error.free_mib is not None:
                         overhead = needed - weights + VRAM_RESERVE
                         job["max_model_mib"] = max(0, error.free_mib - overhead)
                     raise
@@ -285,6 +330,7 @@ class ResourceManager:
         await self.require_owner()
         if cancel.is_set():
             return
+        self.active_profile = key
         job["phase"] = "loading"
         options = {"num_ctx": body.options.num_ctx}
         if layers is not None:
@@ -317,6 +363,9 @@ class ResourceManager:
         job["phase"] = "generating"
         keep = (120 if job.get("reuse") else 0) if job.get("comparison") else self.engines.preferences.keep_alive
 
+        if job.get("calibrate"):
+            keep = 0
+
         async def before_retry():
             await self.require_owner()
             check_capacity(await self.sample(metrics))
@@ -334,7 +383,7 @@ class ResourceManager:
             private["appearance"] = body.preview(private)
         elif isinstance(body, Draft):
             body.preview(private)
-        await self.sample(metrics)
+        check_capacity(await self.sample(metrics))
         if not keep:
             job["phase"] = "releasing"
             release_start = time.monotonic()
@@ -343,12 +392,21 @@ class ResourceManager:
                 job["release_start"] = release_start
                 metrics["release_ms"] = round((time.monotonic() - release_start) * 1000)
 
+        if key and not cancel.is_set() and (job.get("calibrate") or metrics.get("observed_mib")):
+            used = max((gpu + MIB - 1) // MIB, metrics["used_mib"])
+            # Outside a dedicated test, new observations may only increase the estimate.
+            if job.get("calibrate") or used > metrics["observed_mib"]:
+                saved = await asyncio.to_thread(memory.profiles, self.storage, key, used)
+                if saved:
+                    metrics["profile_mib"] = memory.forecast(weights + scratch, saved, False)
+
         if isinstance(body, (PhotoDraft, Draft)) and not cancel.is_set():
             for key in ("appearance", "draft", "proposal"):
                 if key in private:
                     job[key] = private[key]
 
     async def infer(self, api, job, body, cancel, model):
+        self.active_profile = None
         task = asyncio.create_task(self.generate(api, body, job, cancel, model))
         watch = asyncio.create_task(self.watch(job["metrics"]))
         stop = asyncio.create_task(cancel.wait())
@@ -367,6 +425,10 @@ class ResourceManager:
             if task in done:
                 task.result()
                 completed = not cancel.is_set()
+        except ollama.MemoryLimit:
+            if self.active_profile and job["metrics"].get("observed_mib"):
+                await asyncio.to_thread(memory.profiles, self.storage, self.active_profile, 0)
+            raise
         finally:
             for item in tasks:
                 item.cancel()
@@ -403,7 +465,7 @@ class ResourceManager:
                         job["metrics"]["switch_ms"] = round((time.monotonic() - job["started"]) * 1000)
                         await comfy.ImageRun(self, job, body, cancel).run()
                     return
-                await asyncio.to_thread(self.engines.start, "ollama", automatic=True)
+                self.ollama_version = await asyncio.to_thread(self.engines.start, "ollama", automatic=True)
                 child = await asyncio.to_thread(self.controlled)
                 if self.owner is not child:
                     self.owner, self.resident = child, None
@@ -411,7 +473,7 @@ class ResourceManager:
                     return
                 async with ollama.client() as api:
                     model = None
-                    if isinstance(body, (Draft, PhotoDraft)) or job.get("comparison"):
+                    if isinstance(body, (Draft, PhotoDraft)) or job.get("comparison") or job.get("calibrate"):
                         model = await self.prepare_prompt(api, body, job, cancel)
                         if cancel.is_set():
                             return

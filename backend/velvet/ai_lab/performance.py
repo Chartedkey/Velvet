@@ -13,6 +13,7 @@ from .image_graphs import Binding, address, build, library
 from .ollama import MemoryLimit, Options, TextRequest, Turn
 
 METRICS = {
+    "before_free", "next_target_mib", "observed_mib", "profile_mib", "target_mib", "memory_rechecks", "shortage_mib",
     "gpu_layers", "gpu_mib", "model_mib", "ram_mib",
     "scene_ms", "detect_ms", "detail_ms", "peak_scene_vram", "peak_detail_vram",
     "critical_first", "peak_face", "peak_encode", "peak_sample", "peak_decode",
@@ -62,33 +63,55 @@ def image_report(image):
 
 
 class Benchmark(StrictModel):
-    model: str = Field(min_length=1, max_length=256)
-    binding: Binding
+    model: str | None = Field(None, min_length=1, max_length=256)
+    binding: Binding | None = None
     allow_ram: StrictBool = False
+    calibrate: StrictBool = False
+    models: list[str] = Field(default_factory=list, max_length=6)
+    bindings: list[Binding] = Field(default_factory=list, max_length=6)
 
     def sequence(self):
-        text = TextRequest(model=self.model,
-                           messages=[Turn(role="user", content="Опиши зимний лес в трёх предложениях.")],
-                           options=Options(temperature=0.2, seed=42, num_predict=192))
-        if self.binding.memory_mode != "gpu" and not self.allow_ram:
-            raise EngineError("Подтвердите использование RAM для серии.")
-        image = ImageTest(binding=self.binding, allow_ram=self.allow_ram, params={
-            "positive": "A red cabin in a snowy pine forest at sunrise.", "seed": 42,
-        })
-        build(image.binding, image.params)
-        return text, text, image, image, text
+        def text(name):
+            return TextRequest(model=name,
+                               messages=[Turn(role="user", content="Опиши зимний лес в трёх предложениях.")],
+                               options=Options(temperature=0.2, seed=42, num_predict=192))
+
+        def image(binding):
+            if binding.memory_mode != "gpu" and not self.allow_ram:
+                raise EngineError("Подтвердите использование RAM для серии.")
+            # Ignore any scene text in defaults, including the negative prompt.
+            params = {"positive": "A red cabin in a snowy pine forest at sunrise.", "seed": 42}
+            if "negative" in library().profiles[binding.profile].allowed_params:
+                params["negative"] = ""
+            body = ImageTest(binding=binding, allow_ram=binding.memory_mode != "gpu", params=params)
+            build(body.binding, body.params)
+            return body
+
+        if self.calibrate:
+            if (self.model or self.binding or not 1 <= len(self.models) + len(self.bindings) <= 6
+                    or len(set(self.models)) != len(self.models)
+                    or any(b in self.bindings[:i] for i, b in enumerate(self.bindings))):
+                raise EngineError("Выберите от одной до шести разных моделей.")
+            return [text(m) for m in self.models] + [image(b) for b in self.bindings]
+        if not self.model or not self.binding or self.models or self.bindings:
+            raise EngineError("Выберите текстовую модель и модель изображения.")
+        t, i = text(self.model), image(self.binding)
+        return t, t, i, i, t
 
     async def run(self, resources, job, cancel):
         sequence = self.sequence()
-        image = sequence[2]
-        report = job["report"] = image_report(image)
-        report["num_ctx"] = sequence[0].options.num_ctx
+        if self.calibrate:
+            report = {"version": app_version(), "profile": "memory", "parameters": {"num_ctx": 4096}, "runs": []}
+        else:
+            report = image_report(sequence[2])
+            report["num_ctx"] = sequence[0].options.num_ctx
+        job["report"] = report
         job.update(started=time.monotonic(), status="running", phase="benchmark")
         for index, body in enumerate(sequence, 1):
             if cancel.is_set():
                 break
             kind = "image" if isinstance(body, ImageTest) else "text"
-            step = {"benchmark": True, "id": uuid4().hex, "kind": kind, "phase": "starting", "text": "",
+            step = {"benchmark": True, "calibrate": self.calibrate, "id": uuid4().hex, "kind": kind, "phase": "starting", "text": "",
                     "created": time.monotonic(), "metrics": {}, "status": "running"}
             job.update(index=index, current=step)
             try:
@@ -103,8 +126,14 @@ class Benchmark(StrictModel):
             except Exception as error:
                 step["status"] = "failed"
                 step.setdefault("reason", reason(error))
-                raise
+                if not (self.calibrate and isinstance(error, SafetyStop)
+                        and error.reason == "preflight" and resources.state == "idle"):
+                    raise
             finally:
                 step["metrics"]["total_ms"] = round((time.monotonic() - step["created"]) * 1000)
-                report["runs"].append(measurement(step))
+                reading = measurement(step)
+                if self.calibrate and kind == "image":
+                    details = image_report(body)
+                    reading.update(profile=details["profile"], parameters=details["parameters"])
+                report["runs"].append(reading)
                 job.pop("current", None)

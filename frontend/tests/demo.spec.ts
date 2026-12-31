@@ -801,13 +801,39 @@ test('image lab imports reusable file bindings and shows a local test preview', 
   expect(submissions).toHaveLength(7);
   await area.getByRole('button', { name: 'Производительность' }).click();
   const perf = area.locator('.lab-performance');
-  await perf.getByText('Обновить список').click();
+  await perf.getByRole('button',{name:'Обновить список'}).click();
   await perf.getByText('Запустить тестирование').click();
   await expect(perf.getByLabel('Видеопамять')).toBeVisible();
   await page.screenshot({path: '../docs/screenshots/lab-performance.png'});
   const download = page.waitForEvent('download');
   await perf.getByText('Сохранить отчёт').click();
   expect(JSON.parse(await readFile(await (await download).path(), 'utf8'))).toEqual(report);
+  await page.setViewportSize({width:3840,height:2160});
+  await expect(area).toHaveCSS('background-image','none');
+  const panel = perf.locator('.memory-check');
+  await expect(panel.getByRole('button',{name:/Проверить память/})).toBeDisabled();
+  await panel.getByLabel('fixture:local').check();
+  await panel.getByLabel(/Лес ·/).check();
+  const memory = {profile:'memory',version:'0.1.25',parameters:{num_ctx:4096},runs:[
+    {...report.runs[0],metrics:{before_free:9920,after_free:9900,min_free:1820,profile_mib:8794,gpu_mib:8000,ram_mib:0}},
+    {kind:'image',status:'failed',reason:'preflight',memory_mode:'conserve',metrics:{shortage_mib:55,target_mib:2560}},
+  ]};
+  await page.route('**/api/v1/lab/jobs/benchmark/events', route=>route.fulfill({
+    contentType:'text/event-stream',body:'data: '+JSON.stringify({status:'completed',phase:'completed',report:memory})+'\n\n',
+  }));
+  const probe = page.waitForRequest('**/api/v1/lab/benchmark');
+  await panel.getByText('Проверить память · 2').click();
+  expect((await probe).postDataJSON()).toMatchObject({calibrate:true,allow_ram:true,models:['fixture:local'],
+    bindings:[{memory_mode:'conserve',display_name:'Лес'}]});
+  await expect(panel.getByText(/Оценка сохранена · с резервом потребуется 9818/)).toBeVisible();
+  await expect(panel.getByText(/Для запуска не хватило 55/)).toBeVisible();
+  await expect(panel.getByLabel('Видеопамять')).toHaveCount(0);
+  await panel.getByText('Графики и этапы').click();
+  await expect(panel.getByLabel('Видеопамять')).toBeVisible();
+  await panel.getByText('Графики и этапы').click();
+  await expect(panel.getByLabel('Видеопамять')).toHaveCount(0);
+  await page.setViewportSize({width:1440,height:1100});
+  await panel.screenshot({path:'../docs/screenshots/memory-test.png'});
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => area.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

@@ -162,6 +162,8 @@ def test_fixed_launch_arguments(manager, monkeypatch):
     economical = runtime.launch_spec(manager, "comfyui", allow_ram=True, conserve=True)[0]
     assert "--disable-dynamic-vram" in economical
     assert economical[economical.index("--reserve-vram") + 1] == "1.5" and "--gpu-only" not in economical
+    tight = runtime.launch_spec(manager, "comfyui", allow_ram=True, conserve=True, target=2560)[0]
+    assert tight[tight.index("--reserve-vram") + 1] == "2.5" and "--gpu-only" not in tight
     assert cwd == comfy and argv[0] == str(comfy / "python_embeded/python.exe")
     assert argv[3:7] == ["--listen", "127.0.0.1", "--port", "8188"]
     assert {"--disable-auto-launch", "--disable-all-custom-nodes", "--disable-api-nodes"} <= set(argv)

@@ -119,7 +119,7 @@ def test_wait_for_memory_after_switch(lab, monkeypatch):
             lab.gpu["free"] = 9300
         else:
             lab.gpu["free"] = 11000
-        await original(needed, metrics, hint, **kw)
+        return await original(needed, metrics, hint, **kw)
 
     monkeypatch.setattr(lab.rm, "stable", stable)
     result = run(lab, routes=[PAIR])

@@ -269,3 +269,16 @@
   .studio .image-result { position: static; max-height: none; }
   .studio .empty-frame { min-height: 20vh; }
 }
+
+.memory-check { overflow-wrap:anywhere; }
+.memory-check .check { margin:6px 0; align-items:flex-start; }
+.memory-check article { border-top:1px solid var(--line); padding-top:14px; }
+.memory-check article p { margin:8px 0; color:var(--accent); }
+.memory-check article small { color:var(--muted); }
+.memory-check .lab-readings { margin-top:10px; gap:6px; }
+/* Avoid repainting a window-sized gradient on high-resolution displays, including scaled desktops. */
+@media (min-width: 3000px), (min-width: 2400px) and (min-resolution: 1.25dppx),
+       (min-width: 1900px) and (min-resolution: 1.5dppx), (min-width: 1500px) and (min-resolution: 2dppx) {
+  main.lab, main.local-gallery, .shell .chat { background-image:none; }
+  .lab .lab-plots, .memory-check article { content-visibility:auto; contain-intrinsic-size:auto 260px; }
+}

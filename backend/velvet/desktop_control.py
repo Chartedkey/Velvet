@@ -3,8 +3,7 @@ import asyncio
 import sys
 from threading import Thread
 
-from .db import records
-from .jobs import ACTIVE
+from .history import active_jobs
 from .support import record
 from .storage import StorageError, backup_before_update
 
@@ -19,7 +18,7 @@ class UpdateGate:
         if self.mutations or self.draining:
             return False
         with engine.connect() as connection:
-            if any(job["status"] in ACTIVE for job in records(connection, "jobs", all_personas=True)):
+            if active_jobs(connection, all_personas=True):
                 return False
         self.draining = True
         return True

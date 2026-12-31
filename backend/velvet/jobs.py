@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from . import recall
 from .ai_lab.appearance import PhotoDraft
 from .ai_lab.assistant import Draft
 from .ai_lab.comparison import Comparison
@@ -13,7 +14,7 @@ from .ai_lab.ollama import MemoryLimit
 from .ai_lab.resource import ResourceManager
 from .ai_lab.reactions import Session
 from .engines import EngineError
-from .db import get, put
+from .db import get, put, records
 from .providers import PROFILES, MockProvider
 from .support import record
 
@@ -186,15 +187,17 @@ class Jobs:
         try:
             runtime = dict(id=key, created=time.monotonic(), kind="chat", metrics={})
             await self.resources.execute(runtime, chat, chat.cancel)
-            if chat.cancel.is_set():
+            if chat.cancel.is_set() and chat.stage != "review":
                 self.update(key, status="cancelled")
                 return
             result = {"role": "assistant", "provider": "ollama", "source": params["source"],
                       "supersedes": params.get("supersedes"), "content": chat.step["text"],
                       "limited": bool(chat.step["metrics"].get("limited"))}
+            result.update(usage=chat.usage, reviewable=chat.reviewable and not result["limited"],
+                          review_failed=chat.review_failed)
             if chat.description:
                 result["description"] = chat.description
-            self.finish(key, "messages", result)
+            self.finish(key, "messages", result, chat)
         except Exception as error:
             if chat.cancel.is_set() and self.resources.state != "blocked":
                 self.update(key, status="cancelled")
@@ -244,12 +247,14 @@ class Jobs:
         finally:
             self.dialogues.pop(job_id, None)
 
-    def finish(self, job_id, collection, result):
+    def finish(self, job_id, collection, result, chat=None):
         with self.engine.begin() as connection:
             current = get(connection, "jobs", job_id)
             if not current or current["status"] != "running":
                 return
             result = put(connection, collection, {**result, "id": identifier(), "created_at": stamp()})
+            if chat and chat.episode:
+                recall.store(connection, chat.episode, chat.drafts, records(connection, "memories"), identifier, stamp)
             if collection == "media" and current["params"]["in_chat"]:
                 put(connection, "messages", {
                     "id": identifier(), "role": "assistant", "content": "Демо-иллюстрация",
@@ -272,7 +277,7 @@ class Jobs:
             chat = self.dialogues.get(job_id)
             if chat and job["status"] in ACTIVE:
                 public["stage"] = "stopping" if chat.cancel.is_set() else chat.stage
-                if chat.stage == "reply":
+                if chat.stage in ("reply", "review"):
                     public["text"] = chat.step.get("text", "")
             if public != previous:
                 yield f"data: {json.dumps(public, ensure_ascii=False)}\n\n"

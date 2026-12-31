@@ -57,6 +57,9 @@ export interface Media {
 }
 
 export interface Message {
+  review_failed?: boolean;
+  usage?: { prompt?: number|null; estimated: number; context: number; history: number; memories: number;
+    peak_ram?: number; peak_vram?: number };
   id: string; role: 'assistant' | 'user'; content: string; created_at: string;
   source?: string; media_id?: string; provider?: string; photo_id?: string; photo_deleted?: boolean; limited?: boolean;
 }
@@ -65,6 +68,7 @@ export const categories = ['Факты', 'События', 'Предпочтен
 export type Category = typeof categories[number];
 
 export interface MemoryInput {
+  keywords?: string;
   content: string; category: Category; pinned: boolean; source: string | null;
 }
 
@@ -81,6 +85,7 @@ export interface Job {
 }
 
 export interface State {
+  older?: boolean; newer?: boolean;
   chat?: ChatConfig|null;
   character: Character | null; messages: Message[]; media: Media[]; memories: Memory[];
   references: { id: string }[]; settings: Settings; jobs: Job[];

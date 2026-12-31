@@ -93,36 +93,73 @@ export function MemoryView({ state, mutate }: {
   const [category, setCategory] = useState<Category | 'Все'>('Все');
   const [editor, setEditor] = useState<MemoryInput & { id?: string } | null>(null);
   const [saving, setSaving] = useState(false);
-  const filtered = state.memories.filter(item => category === 'Все' || item.category === category)
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const [query, setQuery] = useState('');
+  const [matches, setMatches] = useState<Memory[]>();
+  const [issue, setIssue] = useState('');
+  const [sources, setSources] = useState<{role:string;content:string;created_at:string}[]>();
+  const pending = state.memories.filter(item => item.status === 'draft').length;
+  useEffect(() => {
+    if (!query.trim()) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      request<Memory[]>('/memories?query=' + encodeURIComponent(query), 'GET', undefined, controller.signal)
+        .then(rows => { if (!controller.signal.aborted) setMatches(rows); })
+        .catch(() => { if (!controller.signal.aborted) setIssue('Не удалось найти записи.'); });
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, state.memories]);
+  const filtered = (query.trim() ? matches || [] : state.memories).filter(item => category === 'Все' || item.category === category)
+    .sort((a, b) => Number(b.status === 'draft') - Number(a.status === 'draft') || Number(b.pinned) - Number(a.pinned));
   function change(item: Memory, patch: Partial<MemoryInput>) {
-    const { content, category, pinned, source } = item;
-    void mutate('/memories/' + item.id, 'PUT', { content, category, pinned, source, ...patch });
+    const { content, category, pinned, source, keywords } = item;
+    void mutate('/memories/' + item.id, 'PUT', { content, category, pinned, source, keywords, ...patch });
   }
   return <div className="view-scroll">
-    <Heading title="Память" subtitle="Подтверждённые записи, которые можно использовать в следующих ответах." />
+    <Heading title="Память" subtitle="В ответы попадают только подтверждённые записи. Закреплённые получают приоритет." />
     <div className="toolbar">
       <button className="button primary" onClick={() => setEditor({ ...emptyMemory })}>Добавить запись</button>
       <button className="button subtle" disabled={!state.memories.length} onClick={() => {
-        if (window.confirm('Очистить память? Исходные сообщения сохранятся.')) void mutate('/memories', 'DELETE');
+        if (window.confirm('Очистить память и черновики? Переписка и резервные копии сохранятся.')) void mutate('/memories', 'DELETE');
       }}><Trash2 size={16} /> Очистить память</button>
     </div>
+    <label className="memory-search">Поиск по тексту и темам
+      <input type="search" value={query} maxLength={300} placeholder="Например, новоселье" onChange={event => {
+        setIssue(''); setQuery(event.target.value); setMatches(undefined);
+      }}/>
+    </label>
+    {issue && <p role="alert">{issue}</p>}
+    {pending > 0 && <p className="draft-hint">На проверке · {pending}. Сверьте черновики с перепиской. {pending >= 10 && 'Разберите их, чтобы получать новые предложения.'}</p>}
     <div className="chips">{(['Все', ...categories] as const).map(label => <button key={label} aria-pressed={category === label}
       onClick={() => setCategory(label)}>{label}</button>)}</div>
-    {!filtered.length && <div className="empty surface"><Pin size={28} /><h2>Нет записей в этой категории</h2></div>}
-    <div className="stack">{filtered.map(item => <article key={item.id} className="surface memory-card">
-      <div><p className="muted fine">{item.category} · {dateLabel(item.created_at)} · Подтверждено</p><p>{item.content}</p>
-        <small className="muted">{item.source ? 'Источник: сообщение ' + item.source : 'Добавлено вручную или из демо'}</small></div>
-      <div className="actions">
-        <button className="icon-btn" aria-label={item.pinned ? 'Открепить' : 'Закрепить'} aria-pressed={item.pinned}
-          onClick={() => change(item, { pinned: !item.pinned })}><Pin size={18} fill={item.pinned ? 'currentColor' : 'none'} /></button>
-        <button className="button subtle small" onClick={() => { const { id, content, category, pinned, source } = item; setEditor({ id, content, category, pinned, source }); }}>Изменить</button>
-        <button className="icon-btn" aria-label="Удалить запись" onClick={() => {
-          if (window.confirm('Удалить запись из памяти? Исходное сообщение сохраняется.')) void mutate('/memories/' + item.id, 'DELETE');
-        }}><Trash2 size={18} /></button>
-      </div>
-    </article>)}</div>
-    {editor && <Modal title={editor.id ? 'Изменить запись' : 'Новая запись'} close={() => setEditor(null)}>
+    {!filtered.length && <div className="empty surface"><Pin size={28} /><h2>{query.trim() ? matches ? 'Совпадений нет' : 'Поиск…' : 'Нет записей в этой категории'}</h2></div>}
+    <div className="stack">{filtered.map(item => {
+      const proposed = item.status === 'draft';
+      const { id, content, category, pinned, source, keywords } = item;
+      return <article key={id} className={'surface memory-card' + (proposed ? ' proposed' : '')}>
+        <div><p className="muted fine">{category} · {dateLabel(item.created_at)} · {proposed ? 'Черновик' : 'Подтверждено'}</p><p>{content}</p>
+          {keywords && <p className="keywords">Темы · {keywords}</p>}
+          {source ? <button className="button subtle small" onClick={() => {
+            void request<NonNullable<typeof sources>>('/memories/' + id + '/sources').then(setSources)
+              .catch(() => setIssue('Не удалось открыть источник.'));
+          }}>Показать источник</button> : <small className="muted">Добавлено вручную или из демо</small>}</div>
+        <div className="actions">
+          {!proposed && <button className="icon-btn" aria-label={pinned ? 'Открепить' : 'Закрепить'} aria-pressed={pinned}
+            onClick={() => change(item, { pinned: !pinned })}><Pin size={18} fill={pinned ? 'currentColor' : 'none'} /></button>}
+          <button className="button subtle small" onClick={() => setEditor({ id, content, category, pinned, source, keywords })}>
+            {proposed ? 'Проверить' : 'Изменить'}</button>
+          <button className="icon-btn" aria-label={proposed ? 'Отклонить черновик' : 'Удалить запись'} onClick={() => {
+            if (window.confirm(proposed ? 'Отклонить черновик?' : 'Удалить запись из памяти? Переписка и резервные копии сохранятся.')) void mutate('/memories/' + id, 'DELETE');
+          }}><Trash2 size={18} /></button>
+        </div>
+      </article>;
+    })}</div>
+    {sources && <Modal title="Источник записи" close={() => setSources(undefined)}>
+      <div className="stack">{!sources.length && 'Сообщение недоступно.'}{sources.map((row, i) => <div key={i}>
+        <strong>{row.role === 'user' ? 'Вы' : state.character?.name} · {dateLabel(row.created_at)}</strong>
+        <p className="source-text">{row.content}</p>
+      </div>)}</div>
+    </Modal>}
+    {editor && <Modal title={editor.id ? 'Проверка записи' : 'Новая запись'} close={() => setEditor(null)}>
       <form className="form-section compact" onSubmit={event => {
         event.preventDefault();
         const { id, ...body } = editor;
@@ -131,13 +168,16 @@ export function MemoryView({ state, mutate }: {
           .then(ok => { if (ok) setEditor(null); }).finally(() => setSaving(false));
       }}>
         <label>Текст записи<textarea maxLength={4000} required value={editor.content} onChange={event => setEditor({ ...editor, content: event.target.value })} /></label>
+        <label>Темы и синонимы<input maxLength={160} value={editor.keywords || ''} placeholder="Через запятую"
+          onChange={event => setEditor({ ...editor, keywords: event.target.value })}/></label>
         <label>Категория<select value={editor.category} onChange={event => setEditor({ ...editor, category: event.target.value as Category })}>
           {categories.map(value => <option key={value}>{value}</option>)}</select></label>
         <label>Источник<select value={editor.source ?? ''} onChange={event => setEditor({ ...editor, source: event.target.value || null })}>
           <option value="">Вручную</option>
           {state.messages.map(item => <option key={item.id} value={item.id}>{item.content.slice(0, 60)}</option>)}
-          {editor.source && !state.messages.some(item => item.id === editor.source) && <option value={editor.source}>Предыдущая версия сообщения</option>}
+          {editor.source && !state.messages.some(item => item.id === editor.source) && <option value={editor.source}>Сохранённый источник</option>}
         </select></label>
+        <p className="muted fine">Проверьте факты. После сохранения запись станет доступна персонажу. Другие записи сохранятся.</p>
         <button className="button primary" disabled={saving}>Сохранить запись</button>
       </form>
     </Modal>}

@@ -35,6 +35,20 @@ def open_database(folder):
     with engine.begin() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
+        # Additive indexes only. Keep the existing tables and backup format.
+        for table, field, expression in (
+            ("messages", "page", "id"),
+            ("messages", "review", "json_extract(data,'$.reviewable'), id"),
+            ("messages", "replacement", "json_extract(data,'$.supersedes')"),
+            ("messages", "source", "json_extract(data,'$.source')"),
+            ("jobs", "request", "json_extract(data,'$.params.request_id')"),
+        ):
+            connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_{field} "
+                                       f"ON {table}(json_extract(data,'$._persona'), {expression})")
+        # Skip chat attachments without reparsing every photo on each state refresh.
+        connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_gallery ON media(json_extract(data,'$._persona'), id) "
+                                   "WHERE json_extract(data,'$.kind') IS NOT 'chat_photo'")
+        connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(json_extract(data,'$.status'))")
     return engine
 
 

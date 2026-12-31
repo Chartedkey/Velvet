@@ -68,6 +68,7 @@ class ImageRequest(Input):
 
 
 class Memory(Input):
+    keywords: str = Field(default="", max_length=160)
     content: Text
     category: Category = "Факты"
     pinned: bool = False

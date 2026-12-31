@@ -11,6 +11,7 @@ Prompt = Annotated[str, StringConstraints(max_length=4000)]
 
 
 class MemoryConfig(StrictModel):
+    suggest: bool = True
     enabled: bool = True
     max_messages: int = Field(default=30, ge=0, le=200)
 

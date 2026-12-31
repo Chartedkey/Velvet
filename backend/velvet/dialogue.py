@@ -1,9 +1,12 @@
 """One private conversation per persona, using the same local queue as the lab."""
 import asyncio
-import re
 import time
 from dataclasses import dataclass, field
 
+import httpx
+
+from . import recall
+from .history import recent_pairs
 from .ai_lab.config import StrictModel
 from .ai_lab.model_notes import TextKey
 from .ai_lab.ollama import Options, TextRequest, Turn
@@ -23,12 +26,6 @@ def settings(connection):
     owner = active_id(connection)
     row = get(connection, "settings", "chat:" + owner) if owner else None
     return {"model": row.get("model"), "vision": row.get("vision")} if row else None
-
-
-def visible(connection):
-    items = records(connection, "messages")
-    replaced = {item.get("supersedes") for item in items}
-    return [item for item in items if item["id"] not in replaced]
 
 
 def user_turn(message, description):
@@ -84,6 +81,12 @@ class Dialogue:
     step: dict = field(default_factory=dict)
     description: str = ""
 
+    reviewable: bool = False
+    episode: list = field(default_factory=list)
+    drafts: list = field(default_factory=list)
+    usage: dict = field(default_factory=dict)
+    review_failed: bool = False
+
     def answer(self):
         newest = user_turn(self.source, self.description)
         # Character allowance is a heuristic. Never truncate the current request or persona instruction.
@@ -94,11 +97,13 @@ class Dialogue:
         if len(system) + len(newest.content) > budget:
             raise EngineError("Профиль и сообщение не помещаются в контекст. Сократите текст или увеличьте контекст в профиле.")
         remaining = budget - len(system) - len(newest.content)
+        count = 0
         for note in self.memories:
             line = "\nФакт из памяти — " + note["content"]
             if len(line) <= remaining // 2 and len(system) + len(line) <= 4096:
                 system += line
                 remaining -= len(line)
+                count += 1
         turns = [newest]
         for question, reply in reversed(self.history):
             pair = [user_turn(question, reply.get("description")), Turn(role="assistant", content=reply["content"])]
@@ -107,8 +112,15 @@ class Dialogue:
                 break
             turns[0:0] = pair
             remaining -= cost
+        self.usage = {**self.usage, "context": self.options.num_ctx, "history": len(turns) - 1, "memories": count,
+                      "estimated": self.options.num_ctx - self.options.num_predict - remaining // 2}
         return CharacterReply(model=self.model, instruction=self.instruction, system=system,
                               options=self.options, messages=turns, auto_continue=True)
+
+    def peaks(self, metrics):
+        for name in ("peak_ram", "peak_vram"):
+            if name in metrics:
+                self.usage[name] = max(metrics[name], self.usage.get(name, 0))
 
     async def run(self, resources, api, key):
         async def execute(body, stage, reuse=False):
@@ -118,6 +130,7 @@ class Dialogue:
             resolved = await resources.prepare_prompt(api, body, self.step, self.cancel)
             if not self.cancel.is_set():
                 await resources.infer(api, self.step, body, self.cancel, resolved)
+            self.peaks(self.step["metrics"])
 
         if self.image:
             vision = PhotoTurn(model=self.vision, image=self.image, brief=True, system=INSTRUCTIONS["vision"] +
@@ -141,24 +154,38 @@ class Dialogue:
         else:
             await execute(self.answer(), "reply")
 
+        if self.cancel.is_set():
+            return
+        if not self.step["metrics"].get("continuations"):
+            self.usage["prompt"] = self.step["metrics"].get("prompt_tokens")
+        if not self.episode:
+            return
+
+        # The answer is complete. Only the optional review can now be cancelled.
+        self.stage = "review"
+        private = dict(id=key, kind="text", started=time.monotonic(), phase="checking",
+                       metrics={}, text="", conversation=True)
+        try:
+            body = recall.request(self.model, self.options.num_ctx, self.episode)
+            resolved = await resources.prepare_prompt(api, body, private, self.cancel)
+            if not self.cancel.is_set():
+                await resources.infer(api, private, body, self.cancel, resolved)
+            if not self.cancel.is_set() and not private["metrics"].get("limited"):
+                self.drafts = recall.drafts(private["text"], self.episode)
+        except (TimeoutError, httpx.TimeoutException):
+            resources.blocked()
+        except (ValueError, EngineError, httpx.HTTPError, OSError):
+            pass
+        self.peaks(private["metrics"])
+        self.review_failed = not self.drafts and not self.cancel.is_set()
+
 
 def prepare(connection, persona, options, source, config, photo):
     limit = persona.memory_config.max_messages if persona.memory_config.enabled else 0
-    history, memories = [], []
-    if limit:
-        messages = visible(connection)
-        replies = {m["source"]: m for m in messages if m.get("source") and m.get("provider") == "ollama"}
-        pairs = [(m, replies[m["id"]]) for m in messages if m["role"] == "user" and m["id"] in replies
-                 and not m.get("photo_deleted") and m["id"] < source["id"]]
-        history = pairs[-(limit // 2):] if limit >= 2 else []
-        confirmed = [m for m in records(connection, "memories") if m["status"] == "confirmed"]
-        words = set(re.findall(r"\w{3,}", source["content"].casefold()))
-
-        def priority(m):
-            overlap = len(words.intersection(re.findall(r"\w{3,}", m["content"].casefold())))
-            return m["pinned"], overlap, m["id"]
-
-        memories = sorted(confirmed, key=priority, reverse=True)[:limit]
+    history = recent_pairs(connection, source["id"], min(50, limit // 2))
+    items = records(connection, "memories") if limit else []
+    confirmed = [m for m in items if m["status"] == "confirmed"]
+    memories = recall.rank(confirmed, source["content"], limit)
     ctx = options["context_length"]
     if not 2048 <= ctx <= 16384:
         raise EngineError("Для локального чата задайте контекст от 2048 до 16384 в профиле персонажа.")
@@ -166,4 +193,10 @@ def prepare(connection, persona, options, source, config, photo):
                     Options(num_ctx=ctx, temperature=options["temperature"]), source, photo, history, memories)
     if not photo:
         chat.answer()
+        if (persona.memory_config.suggest and limit >= 2 * recall.BATCH
+                and len(items) - len(confirmed) <= recall.MAX_PENDING - 3):
+            chat.reviewable = True
+            batch = recent_pairs(connection, source["id"], recall.BATCH, pending=True)
+            if len(batch) == recall.BATCH:
+                chat.episode = batch
     return chat

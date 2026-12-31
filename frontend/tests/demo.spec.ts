@@ -1962,3 +1962,64 @@ test('sidebar temperatures follow fresh readings and missing sensors keep the mo
   await expect(panel).toContainText('87% · 65 °C');
   await expect(area.getByText('72 °C · NVML')).toHaveCount(0);
 });
+
+test('long conversation pages, context peaks and approval of a sourced episode', async ({page}) => {
+  const created_at = '2026-12-31T12:00:00Z';
+  const latest = [
+    {id:'m4',role:'user',content:'Я наконец-то разобрал последнюю коробку.',created_at},
+    {id:'m5',role:'assistant',content:'Как здорово! Что тебе больше всего нравится в новом доме?',created_at,
+      usage:{prompt:1782,context:4096,history:16,memories:2,peak_ram:20480,peak_vram:8192}},
+  ];
+  const older = [{id:'m1',role:'user',content:'В субботу переезжаю в Казань.',created_at}];
+  let note = {id:'draft1',status:'draft',pinned:false,source:'m1',content:'В субботу переезд в Казань.',
+    keywords:'новоселье, квартира',category:'Резюме',created_at};
+  await page.route('**/api/v1/state', async route=>{
+    const response=await route.fetch();
+    const data=await response.json();
+    if (!data.character) return route.fulfill({response});
+    return route.fulfill({json:{...data,chat:{model:'Пример · локальная модель'},messages:latest,
+      older:true,newer:false,memories:[note]}});
+  });
+  await page.route('**/api/v1/messages?*',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    expect(params.get('persona')).toBeTruthy();
+    const past = params.get('before')==='m4';
+    return route.fulfill({json:{messages:past?older:latest,older:!past,newer:past}});
+  });
+  await page.route('**/api/v1/memories/draft1/sources', route=>route.fulfill({json:older}));
+  await page.route('**/api/v1/memories/draft1',route=>{
+    note={...note,...route.request().postDataJSON(),status:'confirmed'};
+    return route.fulfill({json:note});
+  });
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  await button('Раньше').click();
+  await expect(page.getByText(older[0].content)).toBeVisible();
+  await expect(page.getByText(latest[0].content)).toHaveCount(0);
+  await button('Позже').click();
+  await button('Раньше').click();
+  await button('К последним').click();
+  await page.getByRole('button',{name:/Контекст 44/}).click();
+  const modal=page.getByRole('dialog');
+  await expect(modal).toContainText('1782 из 4096');
+  await expect(modal).toContainText('8.0 ГиБ');
+  await expect(modal).toContainText('20.0 ГиБ');
+  await modal.getByLabel('Закрыть').click();
+  await page.screenshot({path:'../docs/screenshots/context-028.png'});
+  await button('В память · 1').click();
+  await expect(page.getByText(/На проверке/)).toBeVisible();
+  await button('Показать источник').click();
+  await expect(modal).toContainText(older[0].content);
+  await modal.getByLabel('Закрыть').click();
+  await page.setViewportSize({width:1280,height:720});
+  await page.screenshot({path:'../docs/screenshots/memory-028.png'});
+  await button('Проверить').click();
+  await page.getByLabel('Текст записи').fill('Переехал в Казань.');
+  await button('Сохранить запись').click();
+  await expect(page.getByText('Переехал в Казань.')).toBeVisible();
+  expect(note.source).toBe('m1');
+  expect(note.keywords).toContain('новоселье');
+  await nav(page,'Чат');
+  await expect(button('В память · 1')).toHaveCount(0);
+});

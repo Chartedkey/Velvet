@@ -21,7 +21,7 @@ export interface Persona {
   workflow_id: string | null;
   temperature: number | null;
   context_length: number | null;
-  memory_config: { enabled: boolean; max_messages: number };
+  memory_config: { enabled: boolean; suggest?: boolean; max_messages: number };
   reference_ids: string[];
   avatar_reference_id: string | null;
   version: number;

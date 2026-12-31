@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChatHistory, type Direction } from './chatHistory';
 import { ChatSetup } from './chatSetup';
 import { readPhoto } from './faceDetail';
 import { createRoot } from 'react-dom/client';
@@ -64,6 +65,7 @@ function App() {
   const draftOwner = useRef<string | undefined>(undefined);
   const streams = useRef(new Map<string, EventSource>());
   const refreshNumber = useRef(0);
+  const [paging, setPaging] = useState(false);
   const [chatSetup,setChatSetup] = useState(false);
   const [attachment,setAttachment] = useState('');
   const [consent,setConsent] = useState(false);
@@ -80,6 +82,22 @@ function App() {
     return updated;
   }
 
+  async function changePage(direction: Direction) {
+    if (!activePersona || !messages?.length || paging) return;
+    const number = refreshNumber.current;
+    const params = new URLSearchParams({persona: activePersona});
+    if (direction === 'before') params.set('before', messages[0].id);
+    if (direction === 'after') params.set('after', messages[messages.length - 1].id);
+    setPaging(true);
+    try {
+      const result = await request<Pick<State, 'messages' | 'older' | 'newer'>>('/messages?' + params);
+      if (number === refreshNumber.current && result.messages.length) {
+        setState(old => old && old.character?.persona_id === activePersona ? { ...old, ...result } : old);
+      }
+    } catch (e) { showError(e); }
+    finally { setPaging(false); }
+  }
+
   function showError(reason: unknown) {
     setError(reason instanceof Error ? reason.message : 'Операция не выполнена.');
   }
@@ -93,7 +111,12 @@ function App() {
     const stop = () => { events.close(); streams.current.delete(job.id); };
     events.onmessage = event => {
       const current = JSON.parse(event.data) as Job;
-      setJobs(previous => ({ ...previous, [current.id]: current }));
+      setJobs(previous => {
+        const next = { ...previous };
+        if (activeJob(current)) next[current.id] = current;
+        else delete next[current.id];
+        return next;
+      });
       if (!activeJob(current)) {
         stop();
         if (current.error) setError(current.error.message);
@@ -235,10 +258,10 @@ function App() {
     if (narrow) setMobilePanel(!mobilePanel);
     else if (state) updateSettings({ ...state.settings, panel: !state.settings.panel });
   }
-  const linked = new Set(state?.messages.flatMap(message => message.media_id ? [message.media_id] : []));
+  const linked = new Set(state?.media.filter(item => item.parameters?.in_chat).map(item => item.id));
   const onWizardBack = () => go(character ? 'profile' : 'welcome');
   const file = (id: string) => state?.media.find(media => media.id === id);
-  const latest = state?.messages.at(-1);
+  const latest = state?.newer ? undefined : state?.messages.at(-1);
   const deletedPhotos = new Set(state?.messages.filter(m=>m.photo_deleted).map(m=>m.id));
   const time = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   const demoGallery = state && <Gallery media={state.media} linked={linked} mutate={(path, method) => void mutate(path, method)}
@@ -271,7 +294,7 @@ function App() {
       <header className="topbar">
         <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
         <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
-        <span className="pill top-pill"><Sparkles size={13} /> {page==='chat' && local ? 'Локальный чат' : page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
+        <span className="pill top-pill"><Sparkles size={13} /> {page==='memory' ? 'Локальная память' : page==='chat' && local ? 'Локальный чат' : page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
         {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
           onClick={togglePanel}><PanelRight size={19} /></button>}
       </header>
@@ -315,7 +338,7 @@ function App() {
         });
       }} />}
       {state && !character && !studio && ['chat', 'profile', 'studio', 'memory'].includes(page) && <EmptyCharacter onStart={() => go('welcome')} />}
-      {state && character && page === 'memory' && <MemoryView state={state} mutate={mutate} />}
+      {state && character && page === 'memory' && <MemoryView key={activePersona} state={state} mutate={mutate} />}
       {state && character && page === 'studio' && !studio && !imageDialog && imageForm}
       {state && character && page === 'chat' && <div className={'chat-layout' + (panelOpen ? '' : ' collapsed')}>
         <main className="chat">
@@ -326,6 +349,8 @@ function App() {
               disabled={sending || !!chatJob || reading} onClick={()=>setChatSetup(true)}><Settings2 size={16}/><span>Модели чата</span></button>}
             <button className="icon-btn" aria-label="Открыть профиль" onClick={() => go('profile')}><UserRound size={19} /></button>
           </div>
+          <ChatHistory key={activePersona} state={state} busy={paging || !!chatJob || sending}
+            change={direction => void changePage(direction)} memory={() => go('memory')}/>
           <div className="conversation" role="log" aria-label="Сообщения">
             {state.messages.length > 0 && <div className="day"><span />{dateLabel(state.messages[0].created_at)}<span /></div>}
             {state.messages.map(message => <article key={message.id} className={'message ' + message.role}>
@@ -340,6 +365,7 @@ function App() {
                         bottom.current?.scrollIntoView({block:'end'});
                     }} src={API+'/messages/'+message.id+'/photo'} alt="Фото в чате"/></button>}
                   {message.photo_deleted && <p className="muted fine">Фото удалено</p>}
+                  {message.review_failed && <p className="muted fine">Черновик памяти не подготовлен. Ответ сохранён.</p>}
                   {message.limited && <p className="muted fine">Достигнут лимит ответа</p>}
                   {message.media_id && (file(message.media_id) ? <button className="message-image" onClick={() => go('gallery')}>
                     <img src={file(message.media_id)?.url} alt={file(message.media_id)?.parameters.prompt} /></button>
@@ -361,7 +387,8 @@ function App() {
             {chatJob && <article className="message assistant"><img className="avatar" src={portrait(character)} alt="" />
               <div className="message-body"><div className="message-meta"><strong>{character.name}</strong><span>{chatJob.local ? 'Ollama' : 'Демо-ответ'}</span></div>
                 <div className="bubble streaming">{chatJob.stage==='stopping' ? 'Останавливаю…' : chatJob.stage==='vision' ? 'Рассматривает фото…' :
-                  chatJob.text || (chatJob.status === 'queued' ? 'В очереди…' : 'Печатает…')}</div></div></article>}
+                  chatJob.text || (chatJob.status === 'queued' ? 'В очереди…' : 'Печатает…')}
+                  {chatJob.stage === 'review' && <p role="status" className="muted fine">Готовлю черновики для памяти…</p>}</div></div></article>}
             <div ref={bottom} />
           </div>
           <div className="composer-wrap">
@@ -389,7 +416,7 @@ function App() {
                 onChange={event => changeDraft(event.target.value)} onKeyDown={event => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(draft); }
                 }} />
-              {chatJob ? <button className="send" type="button" aria-label="Остановить ответ" onClick={() => cancel(chatJob.id)}><Square size={16} fill="currentColor" /></button>
+              {chatJob ? <button className="send" type="button" aria-label={chatJob.stage === 'review' ? 'Пропустить пересказ' : 'Остановить ответ'} onClick={() => cancel(chatJob.id)}><Square size={16} fill="currentColor" /></button>
                 : <button className="send" aria-label="Отправить" disabled={!canSend}><ArrowUp size={21} /></button>}
             </form>
             <small>{local ? 'Локальный чат · фото и сообщения сохраняются на компьютере' : 'Демо-ответы создаёт MockProvider. Диалог хранится локально.'}</small>

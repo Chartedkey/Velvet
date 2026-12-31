@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from . import dialogue, ollama_import
+from . import dialogue, history, ollama_import, recall
 from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
@@ -82,7 +82,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         record(storage, "backend", "startup")
         with app.state.engine.begin() as connection:
             migrate_legacy(connection)
-            for job in records(connection, "jobs"):
+            for job in history.active_jobs(connection, all_personas=True):
                 if job["status"] in ACTIVE:
                     put(connection, "jobs", {**job, "status": "cancelled"})
         yield
@@ -168,17 +168,17 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     def state():
         with app.state.engine.connect() as connection:
             connection.exec_driver_sql("BEGIN")
-            messages = dialogue.visible(connection)
+            recent = history.page(connection)
             return {
                 "character": legacy_profile(current(connection)),
                 "chat": dialogue.settings(connection),
-                "messages": [{k: v for k, v in item.items() if k != "description"} for item in messages],
+                **recent,
                 "memories": records(connection, "memories"),
-                "media": records(connection, "media"),
+                "media": history.gallery(connection),
                 "references": [summarize(item) for item in records(connection, "references")],
                 "settings": get(connection, "settings", "local") or DEFAULTS,
                 "profiles": PROFILES,
-                "jobs": [public_job(job) for job in records(connection, "jobs") if job["status"] in ACTIVE],
+                "jobs": [public_job(job) for job in history.active_jobs(connection)],
             }
 
     def save_character(connection, character, *, overwrite=False, demo=False):
@@ -226,7 +226,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             })
 
     def ensure_idle(connection):
-        if any(job["status"] in ACTIVE for job in records(connection, "jobs")):
+        if history.active_jobs(connection):
             fail("busy", "Дождитесь завершения задач или отмените их.", 409)
 
     def model_catalog():
@@ -342,6 +342,11 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 fail("portrait", "Выберите основной портрет из референсов персонажа.")
             if body.avatar_reference_id and body.avatar_reference_id not in body.reference_ids:
                 fail("avatar", "Выберите аватар из референсов персонажа.")
+            if body.memory_config != previous.memory_config:
+                ensure_idle(connection)
+                if (not body.memory_config.enabled or not body.memory_config.suggest
+                        or body.memory_config.max_messages < 2 * recall.BATCH):
+                    recall.forget_pending(connection)
             put(connection, "versions", {**legacy_profile(previous), "id": identifier()})
             body.version = previous.version + 1
             body.demo = previous.demo
@@ -496,6 +501,14 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             params["request_id"] = request_id
         return new_job(connection, "chat", params), prepared
 
+    @app.get(prefix + "/messages")
+    def message_page(persona: str, before: str | None = None, after: str | None = None):
+        with app.state.engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN")
+            if persona != active_id(connection) or (before and after):
+                fail("changed", "Обновите переписку персонажа.", 409)
+            return history.page(connection, before, after)
+
     @app.post(prefix + "/messages")
     async def send(body: Message):
         photo = None
@@ -510,8 +523,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             if ((body.persona_id or config) and active_id(connection) != body.persona_id
                     or body.model != (config or {}).get("model") or photo and not config):
                 fail("changed", "Персонаж или модель изменились. Обновите чат перед отправкой.", 409)
-            existing = next((job for job in records(connection, "jobs")
-                             if job["params"].get("request_id") == body.request_id), None)
+            existing = history.prior_request(connection, body.request_id)
             if existing:
                 return public_job(existing)
             if config:
@@ -543,7 +555,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 fail("photo", "Фото не найдено.", 404)
             remove(connection, "media", msg.pop("photo_id"))
             put(connection, "messages", {**msg, "photo_deleted": True})
-            for reply in records(connection, "messages"):
+            for reply in history.replies(connection, message_id):
                 if reply.get("source") == message_id and "description" in reply:
                     reply.pop("description")
                     put(connection, "messages", reply)
@@ -559,7 +571,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 fail("retry", "Для этого сообщения нет исходного запроса.")
             if config or source.get("provider") == "ollama":
                 ensure_idle(connection)
-                if not config or dialogue.visible(connection)[-1]["id"] != message_id:
+                if not config or history.page(connection, limit=1)["messages"][-1]["id"] != message_id:
                     fail("retry", "Включите локальную модель и повторите только последнюю реплику.", 409)
             photo = required(connection, "media", source["photo_id"])["data"] if source.get("photo_id") else None
             job, prepared = queue_chat(connection, source, config, photo, message_id if message.get("source") else None)
@@ -618,14 +630,27 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         return {"deleted": True}
 
     @app.get(prefix + "/memories")
-    def memories():
+    def memories(query: str = ""):
         with app.state.engine.connect() as connection:
-            return records(connection, "memories")
+            items = records(connection, "memories")
+            if query.strip():
+                return recall.rank(items, query.strip()[:300], len(items), matching=True)
+            return items
+
+    @app.get(prefix + "/memories/{memory_id}/sources")
+    def memory_sources(memory_id: str):
+        with app.state.engine.connect() as connection:
+            item = required(connection, "memories", memory_id)
+            keys = item.get("sources") or [item.get("source")]
+            return [{"role": row["role"], "content": row["content"], "created_at": row["created_at"]}
+                    for key in keys if key and (row := get(connection, "messages", key))]
 
     def save_memory(connection, body, previous=None):
         values = body.model_dump()
         if body.source:
             required(connection, "messages", body.source)
+            if previous and previous.get("source") == body.source and previous.get("sources"):
+                values["sources"] = previous["sources"]
         return put(connection, "memories", {
             "id": previous["id"] if previous else identifier(),
             "created_at": previous["created_at"] if previous else stamp(),
@@ -646,13 +671,15 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @app.delete(prefix + "/memories/{memory_id}")
     async def delete_memory(memory_id: str):
         with app.state.engine.begin() as connection:
-            required(connection, "memories", memory_id)
+            if required(connection, "memories", memory_id)["status"] == "confirmed":
+                recall.forget_pending(connection)
             remove(connection, "memories", memory_id)
         return {"deleted": True}
 
     @app.delete(prefix + "/memories")
     async def clear_memories():
         with app.state.engine.begin() as connection:
+            recall.forget_pending(connection)
             remove(connection, "memories")
         return {"deleted": True}
 

@@ -289,6 +289,11 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
         <label className="check"><input type="checkbox" checked={advanced.memory_config.enabled} onChange={event => updateAdvanced({
           memory_config: { ...advanced.memory_config, enabled: event.target.checked },
         })} /> Использовать память в ответах</label>
+        <label className="check"><input type="checkbox" checked={advanced.memory_config.suggest !== false}
+          disabled={!advanced.memory_config.enabled} onChange={event => updateAdvanced({
+            memory_config: { ...advanced.memory_config, suggest: event.target.checked },
+          })}/> Предлагать пересказы и факты для памяти</label>
+        <p className="muted fine">После шести текстовых обменов при следующем ответе Ollama отдельно подготовит черновики. Проверьте их в разделе «Память». Нужен лимит от 12 записей. Фотографии и подписи не пересказываются.</p>
         <label>Лимит записей контекста<input type="number" min={0} max={200} required value={advanced.memory_config.max_messages}
           onChange={event => updateAdvanced({ memory_config: { ...advanced.memory_config, max_messages: Number(event.target.value) } })} /></label>
       </section>}

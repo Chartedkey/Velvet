@@ -56,7 +56,7 @@ export function ProtectionSettings({ policy = standard, disabled, save }: {
     <small className="muted">{policy.mode === 'strict' ? 'Остановка при первом замере ниже 1024 МиБ.'
       : 'Остановка, если свободно меньше ' + (policy.mode === 'custom' ? policy.reserve : 1024)
         + ' МиБ непрерывно ' + (policy.mode === 'custom' ? policy.seconds : 2) + ' с. Ниже 512 МиБ — сразу.'}
-      {' '}Резерв RAM — 8 ГиБ. Проверка перед запуском без задержки.</small>
+      {' '}Резерв RAM — 8 ГиБ. При нехватке до 512 МиБ перед запуском повторяем проверку до 12 с.</small>
     {policy.mode === 'custom' && policy.reserve < 1024 && <small className="lab-alert">Меньший резерв повышает риск ошибки выделения памяти.</small>}
     {policy.mode !== 'adaptive' && <button className="text-button" disabled={disabled}
       onClick={() => save(standard)}>Восстановить адаптивную защиту</button>}
@@ -154,7 +154,8 @@ export function useRun<T extends Run>(refresh: () => void) {
   return { active, pending, cancelling, busy: pending || !!active, start, cancel, result, error, clear };
 }
 
-export function ModelSelect({ value, set, disabled, selected, maxModelMiB }: {
+export function ModelSelect({ value, set, disabled, selected, maxModelMiB, catalog }: {
+  catalog?: (names: string[]) => void;
   maxModelMiB?: number;
   value: string; set: (value: string) => void; disabled: boolean; selected?: string | null;
 }) {
@@ -162,12 +163,13 @@ export function ModelSelect({ value, set, disabled, selected, maxModelMiB }: {
   const [loading, setLoading] = useState(false);
   const [issue, setIssue] = useState('');
   async function load() {
-    setLoading(true); setIssue('');
+    setLoading(true); setIssue(''); catalog?.([]);
     try {
       const data = await request<{ catalog: { models: typeof models } }>('/engines/ollama/models', 'POST');
       const items = data.catalog.models;
       setModels(items);
       const names = items.filter(m => m.bytes !== null && m.bytes !== 0).map(m => m.name);
+      catalog?.(names);
       // Never replace a missing selection with another model when the server or catalog changes.
       const preferred = value || selected;
       const next = preferred && names.includes(preferred) ? preferred : !value && names.length === 1 ? names[0] : '';

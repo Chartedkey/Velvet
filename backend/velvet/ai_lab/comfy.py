@@ -13,15 +13,17 @@ from websockets.asyncio.client import connect
 
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
-from ..engines import ENDPOINTS, EngineError
-from . import detail, face, face_search
+from ..engines import ENDPOINTS, MODEL_FOLDERS, EngineError
+from . import detail, face, face_search, memory
 from .detail import Detail
 from .config import StrictModel
 from .diagnostics import execution_error
 from .reference import Reference, normalize, temporary_input
 from .gallery import IMAGE_LIMIT, Options, prepare_disk, store_png
-from .guard import ImageGuard, SafetyStop
-from .image_graphs import Binding, address, build, check_nodes, configure_run, library, validate_links, verify_components
+from .guard import ImageGuard, SafetyStop, validate_sample
+from .image_graphs import (
+    SLOTS, Binding, address, build, check_nodes, configure_run, library, validate_links, verify_components,
+)
 from .ollama import MemoryLimit
 from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE
 
@@ -124,10 +126,30 @@ async def vacant(api):
         raise EngineError("Очередь ComfyUI занята. Завершите сторонние задания.")
 
 
-def budget(sizes, width, height, allow_ram):
+def image_key(storage, gpu, binding, size):
+    # Fingerprint metadata only. A replacement checkpoint must not inherit the previous target.
+    files = []
+    try:
+        for slot, name in sorted(binding.files().items()):
+            path = storage.folder("models") / MODEL_FOLDERS[SLOTS[slot][0]] / name
+            if path.resolve() != path:
+                return None
+            stat = path.stat()
+            files.append((slot, name, stat.st_size, stat.st_mtime_ns))
+    except (OSError, RuntimeError):
+        return None
+    return memory.profile_key(gpu, files, size, binding.profile, "comfy-conserve")
+
+
+def allocation_target(free):
+    # Coarse steps avoid a process restart for every small desktop fluctuation.
+    return 2560 if free < 7680 else 2048 if free < 9216 else 1536
+
+
+def budget(sizes, width, height, allow_ram, target=1536):
     weights = (sum(sizes.values()) + MIB - 1) // MIB
     scratch = 512 + (width * height + 2047) // 2048
-    return (min(weights, 5120) if allow_ram else weights) + scratch, weights + 2048
+    return (min(weights, 5120 - (target - 1536)) if allow_ram else weights) + scratch, weights + 2048
 
 
 class ImageRun:
@@ -157,15 +179,31 @@ class ImageRun:
                 or not await asyncio.to_thread(owns_listener, child, 8188)):
             raise EngineError("Закройте внешний ComfyUI. Для теста запустите ComfyUI из Velvet.")
 
-    async def start(self, api):
+    async def start(self, api, size):
         self.job["phase"] = "comfy_start"
         manager = self.manager
+        self.profile = None
+        self.target = 1536
+        if self.conserve:
+            sample = await self.rm.sample(self.job["metrics"])
+            validate_sample(sample)
+            self.target = allocation_target(sample["gpu"]["free"])
+            if not self.body.reference and not self.body.bf16 and not self.body.cpu_encoder and not self.body.tiled_vae:
+                self.profile = await asyncio.to_thread(image_key, manager.storage, sample["gpu"], self.body.binding, size)
+                learned = await asyncio.to_thread(memory.profiles, manager.storage, self.profile)
+                if learned in (2048, 2560):
+                    self.target = max(self.target, learned)
+            if manager.owned("comfyui") and manager.comfy_conserve:
+                # Keep the more cautious allocation until the process exits.
+                self.target = max(self.target, manager.comfy_target)
+            self.job["metrics"]["target_mib"] = self.target
         if self.face_mode and not manager.preferences.auto_start and not (
                 manager.owned("comfyui") and manager.comfy_face):
             raise EngineError("Включите автозапуск ComfyUI для запуска режима «Лицо».")
         if manager.owned("comfyui") and (manager.comfy_ram != self.body.allow_ram
                                          or manager.comfy_face != self.face_mode
-                                         or manager.comfy_conserve != self.conserve):
+                                         or manager.comfy_conserve != self.conserve
+                                         or self.conserve and manager.comfy_target != self.target):
             self.owner = manager.children["comfyui"]
             await self.verify_owner()
             await vacant(api)
@@ -174,10 +212,11 @@ class ImageRun:
             await asyncio.to_thread(manager.stop, "comfyui")
         version = await asyncio.to_thread(manager.start, "comfyui", automatic=True,
                                           allow_ram=self.body.allow_ram, conserve=self.conserve,
-                                          face_mode=self.face_mode)
+                                          face_mode=self.face_mode, target=self.target)
         self.owner = manager.children.get("comfyui")
         await self.verify_owner()
-        if manager.comfy_face != self.face_mode:
+        if (manager.comfy_face != self.face_mode or manager.comfy_ram != self.body.allow_ram
+                or manager.comfy_conserve != self.conserve or self.conserve and manager.comfy_target != self.target):
             raise EngineError("Не удалось подтвердить режим ComfyUI. Перезапустите движок через Velvet.")
         numbers = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
         if not numbers or tuple(map(int, numbers.groups())) < (0, 47, 0):
@@ -238,7 +277,9 @@ class ImageRun:
                 while True:
                     try:
                         reserve = max(VRAM_RESERVE, self.guard.policy.limit)
-                        await self.rm.stable(max(0, self.baseline - reserve - 768), self.job["metrics"], reserve=reserve)
+                        released = await self.rm.stable(max(0, self.baseline - reserve - 768),
+                                                        self.job["metrics"], reserve=reserve)
+                        self.job["metrics"]["after_free"] = released["gpu"]["free"]
                         break
                     except MemoryLimit:
                         await asyncio.sleep(POLL)
@@ -408,14 +449,14 @@ class ImageRun:
             return None, size
         async with client() as api:
             before = time.monotonic()
-            await self.start(api)
+            await self.start(api, size)
             self.elapsed("engine_ms", before)
             if self.cancel.is_set():
                 return None, size
             job["phase"] = "checking"
             catalog = await asyncio.to_thread(comfy_catalog, self.manager.storage, True)
             sizes = verify_components(body.binding, catalog)
-            needed, ram = budget({**sizes, **extra}, *size, body.allow_ram)
+            needed, ram = budget({**sizes, **extra}, *size, body.allow_ram, self.target)
             if self.face_mode and body.allow_ram:
                 # The adapter's attention tensors remain resident during sampling.
                 needed += (extra[adapter] + MIB - 1) // MIB
@@ -425,8 +466,12 @@ class ImageRun:
             sample = await self.rm.sample(job["metrics"])
             if sample["ram_free"] < ram + RAM_RESERVE:
                 raise SafetyStop("ram_limit", "Недостаточно RAM для загрузки комплекта с резервом 8 ГиБ.")
-            await self.rm.stable(needed, job["metrics"], self.guard.hint, reserve=self.guard.policy.limit)
-            self.baseline = sample["gpu"]["free"]
+            ready = await self.rm.wait_capacity(job, self.cancel, needed, self.guard.hint, self.guard.policy.limit, ram)
+            if self.cancel.is_set():
+                return None, size
+            self.baseline = ready["gpu"]["free"]
+            job["metrics"].setdefault("before_free", self.baseline)
+            job["metrics"].pop("shortage_mib", None)
             start = time.monotonic()
             with (temporary_input(self.manager.storage, reference) as filename,
                   temporary_input(self.manager.storage, patch.png if patch else None) as fragment):
@@ -442,7 +487,18 @@ class ImageRun:
                     if kind.startswith("IPAdapter") and kind not in nodes:
                         raise EngineError("ComfyUI не загрузил IP-Adapter Plus. Проверьте совместимость расширения.")
                 check_nodes(graph, nodes)
-                data = await self.submit(api, graph, profile.output)
+                try:
+                    data = await self.submit(api, graph, profile.output)
+                finally:
+                    metrics = job["metrics"]
+                    if (self.profile and not self.cancel.is_set() and self.target < 2560
+                            and not job.get("release_blocked") and (job.get("reason") in {
+                                "critical_vram", "vram_duration", "vram_strict", "engine_oom"
+                            } or job.get("calibrate") and metrics.get("min_free", 99999) < self.guard.policy.limit + 256)):
+                        saved = await asyncio.to_thread(memory.profiles, self.manager.storage,
+                                                        self.profile, self.target + 512)
+                        if saved:
+                            metrics["next_target_mib"] = saved
             self.elapsed("render_ms", start)
             return data, size
 

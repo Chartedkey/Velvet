@@ -42,7 +42,7 @@ def owns_listener(child, port):
                for c in psutil.net_connections(kind="tcp4"))
 
 
-def launch_spec(manager, kind, allow_ram=False, conserve=False):
+def launch_spec(manager, kind, allow_ram=False, conserve=False, target=1536):
     item = manager.settings().get(kind)
     if not item:
         raise EngineError("Сначала подключите установленный движок.")
@@ -70,7 +70,7 @@ def launch_spec(manager, kind, allow_ram=False, conserve=False):
                 "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch",
                 "--input-directory", str(input_folder(manager.storage)),
                 "--disable-all-custom-nodes", "--disable-api-nodes", "--disable-metadata",
-                "--reserve-vram", "1.5" if allow_ram and conserve else "1.0", "--cache-none"]
+                "--reserve-vram", str(target / 1024) if allow_ram and conserve else "1.0", "--cache-none"]
         if not allow_ram:
             argv.append("--gpu-only")
         elif conserve:
@@ -85,6 +85,7 @@ class EngineManager(EngineSetup):
         self.children = {}
         self.comfy_ram = False
         self.comfy_conserve = False
+        self.comfy_target = 1536
         self.comfy_face = False
         self.preferences = Preferences()
         self.preferences_path = storage.folder("data") / "engine-runtime.json"
@@ -156,7 +157,7 @@ class EngineManager(EngineSetup):
                     pass  # The job also terminates on last handle close.
         self.children.clear()
 
-    def start(self, kind, *, automatic=False, allow_ram=False, conserve=False, face_mode=False):
+    def start(self, kind, *, automatic=False, allow_ram=False, conserve=False, face_mode=False, target=1536):
         port = urlsplit(ENDPOINTS[kind]).port
         if port_busy(port):
             try:
@@ -168,11 +169,11 @@ class EngineManager(EngineSetup):
             raise EngineError("Автозапуск выключен. Запустите движок и обновите список.")
         if self.owned(kind):
             raise EngineError("Процесс уже запущен. Дождитесь готовности API.")
-        argv, folder, env = launch_spec(self, kind, allow_ram, conserve)
+        argv, folder, env = launch_spec(self, kind, allow_ram, conserve, target)
         with extension(self.storage) if face_mode and kind == "comfyui" else nullcontext([]) as args:
-            return self._spawn(kind, port, argv + args, folder, env, allow_ram, conserve, face_mode)
+            return self._spawn(kind, port, argv + args, folder, env, allow_ram, conserve, face_mode, target)
 
-    def _spawn(self, kind, port, argv, folder, env, allow_ram, conserve, face_mode):
+    def _spawn(self, kind, port, argv, folder, env, allow_ram, conserve, face_mode, target):
         try:
             child = windows.EngineProcess(argv, folder, env, self.preferences.stop_on_exit)
         except Exception as error:
@@ -181,6 +182,7 @@ class EngineManager(EngineSetup):
         if kind == "comfyui":
             self.comfy_ram = allow_ram
             self.comfy_conserve = conserve
+            self.comfy_target = target
             self.comfy_face = face_mode
         deadline = time.monotonic() + 90
         try:

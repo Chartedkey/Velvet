@@ -346,7 +346,7 @@ export function LabView({ lab, settings, visible, imageSettings }: { imageSettin
         </section>}
         <Comparison visible={tab==='compare'} blocked={s.state==='blocked' || s.gpu.source!=='nvml' || !!s.queue.length}
           refresh={refresh} notes={notes} saved={setNotes} notesError={notesError}/>
-        <Performance visible={visible && tab === 'performance'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml' || !!s.queue.length}
+        <Performance ram={s.preferences.ollama_ram} visible={visible && tab === 'performance'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml' || !!s.queue.length}
           refresh={refresh} selected={model} latest={latest}/>
         <ImageLab selectedText={model} onReading={setLatest} visible={visible && tab === 'images'} blocked={s.state === 'blocked' || s.gpu.source !== 'nvml'} refresh={refresh} />
         {tab === 'overview' ? <Overview s={s} busy={disabled} update={update} cancel={cancel} recover={() => void perform(async () => {

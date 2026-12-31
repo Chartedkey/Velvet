@@ -101,7 +101,7 @@ export function RouteFields({routes,set,models,caps,compare,disabled,review}:{
         {mode==='3'&&picker('interpret','Осмысление ситуации')}
         {mode!=='1'&&picker('reply','Формирование ответа')}
         <small>{mode==='1'?'Модель видит снимок и отвечает напрямую.':
-          'Изображение видит первая модель. Остальные получают описание и контекст.'}</small>
+          'Изображение видит первая модель. Остальные получают описание и контекст. При обрыве или слишком длинном описании Velvet один раз запросит краткую версию.'}</small>
       </div>;
     })}
     {compare && routes.length<8 && <button type="button" className="button subtle small"

@@ -1682,8 +1682,14 @@ async function photoFixture(page:Page) {
     const input=calls[calls.length-1];
     const answers=input.routes.map((route,i)=>({
       route:i,text:input.mode==='review'?'Добавим мягкий свет.':i?'Тёплый вечер в кафе. Как прошла встреча?':'Уютное место. Что читаешь?',
-      positive:'soft light by the river',total_ms:2400,observation:route.reply?'Человек в кафе.':'',
-      steps:[{stage:'direct',total_ms:2400,ttft_ms:750,load_ms:450,peak_vram:7400,peak_ram:21500}],
+      positive:'soft light by the river',total_ms:route.interpret?3200:2400,summary:route.interpret?'Спокойная обстановка.':'',observation:route.reply?'Человек в кафе.':'',
+      steps:route.reply?[
+        {stage:'vision',total_ms:1200,ttft_ms:450,load_ms:100,peak_vram:7300,peak_ram:20000,partial:true,
+          brief_attempts:[{tokens:600,chars:1350,issue:'limit'},{tokens:580,chars:4200,issue:'characters'}]},
+        ...(route.interpret?[{stage:'interpret',total_ms:800,ttft_ms:100,load_ms:0,peak_vram:7300,peak_ram:20000,
+          warm:true,brief_attempts:[{tokens:12,chars:21}]}]:[]),
+        {stage:'reply',total_ms:1200,ttft_ms:300,load_ms:250,peak_vram:7400,peak_ram:21500},
+      ]:[{stage:'direct',total_ms:2400,ttft_ms:750,load_ms:450,peak_vram:7400,peak_ram:21500}],
       passed:true,expected:'blue red',
     })).reverse();
     return r.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify({...{status:'completed',phase:'completed'},
@@ -1752,6 +1758,7 @@ test('photo session checks vision, compares complete routes blind and continues 
   expect(getPresets()[0]).not.toHaveProperty('data');
   await button('Начать сравнение').click();
   await expect(button('Показать модели')).toBeVisible();
+  await expect(box.getByText(/Описание неполное/)).toHaveCount(0);
   expect(calls[3]).toMatchObject({shared:true,routes:[{vision:second,interpret:vision,reply:text},{vision:second,reply:vision}]});
   await page.setViewportSize({width:390,height:844});
   expect(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
@@ -1804,6 +1811,12 @@ test('photo failure keeps analysis, allows editing the failed step and forgets s
   expect(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBeTruthy();
   await box.getByRole('button',{name:'Повторить этап · Ответ'}).click();
   await expect(box.getByText('Уютное место. Что читаешь?')).toBeVisible();
+  await expect(box.getByText(/Описание неполное/)).toBeVisible();
+  await box.getByText(/Весь цикл ·/).first().click();
+  await expect(box.getByText(/600 ток. · 1350 симв. · достигнут лимит токенов/)).toBeVisible();
+  await expect(box.getByText(/Запрос краткой версии · 580 ток. · 4200 симв. · больше 4000 символов/)).toBeVisible();
+  await page.setViewportSize({width:1400,height:1100});
+  await box.locator('.comparison-grid').screenshot({path:'../docs/screenshots/photo-brief.png',animations:'disabled'});
   expect(calls[0]).toMatchObject({routes:[{settings:{reply:{num_ctx:2048,num_predict:600,thinking:'on'}}}]});
   expect(calls[1]).toMatchObject({retry,routes:[{vision,reply:second,settings:{reply:{num_predict:1024,thinking:'off'}}}],
     message:'Что думаешь о свете?'});

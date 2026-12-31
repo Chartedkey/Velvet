@@ -58,7 +58,7 @@ export interface Media {
 
 export interface Message {
   id: string; role: 'assistant' | 'user'; content: string; created_at: string;
-  source?: string; media_id?: string;
+  source?: string; media_id?: string; provider?: string; photo_id?: string; photo_deleted?: boolean; limited?: boolean;
 }
 
 export const categories = ['Факты', 'События', 'Предпочтения', 'Отношения', 'Резюме'] as const;
@@ -72,12 +72,16 @@ export interface Memory extends MemoryInput {
   id: string; status: string; created_at: string;
 }
 
+export type ChatConfig = { model:string; vision?:string|null };
+
 export interface Job {
+  local?:boolean; stage?:string;
   id: string; kind: 'chat' | 'image'; status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
   text: string; result: string | null; error: { code: string; message: string } | null;
 }
 
 export interface State {
+  chat?: ChatConfig|null;
   character: Character | null; messages: Message[]; media: Media[]; memories: Memory[];
   references: { id: string }[]; settings: Settings; jobs: Job[];
   profiles: Record<Settings['profile'], { label: string; chunks: number; image_mib: number }>;

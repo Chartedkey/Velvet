@@ -42,12 +42,15 @@ class Jobs:
         self.cancels = {}
         self.test_tasks = {}
         self.photo_retries = {}
+        self.dialogues = {}
 
     def forget_test(self, key):
         self.tests.pop(key, None)
         self.photo_retries.pop(key, None)
 
     def submit_test(self, body, *, studio=False):
+        if self.dialogues:
+            raise EngineError("Дождитесь ответа персонажа или остановите его в чате.")
         if not self.resources:
             raise EngineError("Тест доступен в установленном Velvet для Windows.")
         if self.resources.state == "blocked":
@@ -147,7 +150,9 @@ class Jobs:
             "status": "queued", "text": "", "result": None, "error": None,
         })
 
-    def schedule(self, job):
+    def schedule(self, job, dialogue=None):
+        if dialogue:
+            self.dialogues[job["id"]] = dialogue
         task = asyncio.create_task(self.run(job))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -159,14 +164,43 @@ class Jobs:
                 return put(connection, "jobs", {**current, **changes})
         return None
 
+    def cancel(self, key):
+        if chat := self.dialogues.get(key):
+            chat.cancel.set()
+            return True
+        return bool(self.update(key, status="cancelled"))
+
     async def close(self):
+        for chat in self.dialogues.values():
+            chat.cancel.set()
         for event in self.cancels.values():
             event.set()
-        for task in self.tasks:
-            task.cancel()
+        if not self.dialogues:
+            for task in self.tasks:
+                task.cancel()
         await asyncio.gather(*self.tasks, *self.test_tasks.values(), return_exceptions=True)
         if self.resources:
             await self.resources.close()
+
+    async def local_reply(self, key, params, chat):
+        try:
+            runtime = dict(id=key, created=time.monotonic(), kind="chat", metrics={})
+            await self.resources.execute(runtime, chat, chat.cancel)
+            if chat.cancel.is_set():
+                self.update(key, status="cancelled")
+                return
+            result = {"role": "assistant", "provider": "ollama", "source": params["source"],
+                      "supersedes": params.get("supersedes"), "content": chat.step["text"],
+                      "limited": bool(chat.step["metrics"].get("limited"))}
+            if chat.description:
+                result["description"] = chat.description
+            self.finish(key, "messages", result)
+        except Exception as error:
+            if chat.cancel.is_set() and self.resources.state != "blocked":
+                self.update(key, status="cancelled")
+                return
+            message = str(error) if isinstance(error, EngineError) else "Проверьте локальную модель Ollama и повторите запрос."
+            self.update(key, status="failed", error={"code": "local_chat", "message": message})
 
     async def run(self, job):
         job_id = job["id"]
@@ -175,7 +209,9 @@ class Jobs:
             async with self.slot:
                 if not self.update(job_id, status="running"):
                     return
-                if job["kind"] == "chat":
+                if job_id in self.dialogues:
+                    await self.local_reply(job_id, params, self.dialogues[job_id])
+                elif job["kind"] == "chat":
                     words = list(self.provider.reply(params["character"], params["message"], params["memory"]))
                     output = []
                     delay = 0.9 / min(len(words), PROFILES[job["profile"]]["chunks"])
@@ -205,6 +241,9 @@ class Jobs:
             record(self.storage, "resources", "mock_job", "error")
             self.update(job_id, status="failed", error={"code": "job_failed", "message": "Демо-задача завершилась ошибкой. Повторите попытку."})
 
+        finally:
+            self.dialogues.pop(job_id, None)
+
     def finish(self, job_id, collection, result):
         with self.engine.begin() as connection:
             current = get(connection, "jobs", job_id)
@@ -223,9 +262,18 @@ class Jobs:
         while True:
             with self.engine.connect() as connection:
                 job = get(connection, "jobs", job_id)
+                if job and job["status"] == "completed" and job["params"].get("local"):
+                    reply = get(connection, "messages", job["result"])
+                    if reply:
+                        job["text"] = reply["content"]
             if job is None:
                 return
             public = public_job(job)
+            chat = self.dialogues.get(job_id)
+            if chat and job["status"] in ACTIVE:
+                public["stage"] = "stopping" if chat.cancel.is_set() else chat.stage
+                if chat.stage == "reply":
+                    public["text"] = chat.step.get("text", "")
             if public != previous:
                 yield f"data: {json.dumps(public, ensure_ascii=False)}\n\n"
                 previous = public
@@ -234,4 +282,7 @@ class Jobs:
             await asyncio.sleep(0.08)
 
 def public_job(job):
-    return {key: value for key, value in job.items() if key not in {"params", "_persona"}}
+    result = {key: value for key, value in job.items() if key not in {"params", "_persona"}}
+    if job.get("params", {}).get("local"):
+        result["local"] = True
+    return result

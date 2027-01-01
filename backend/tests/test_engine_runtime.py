@@ -240,3 +240,17 @@ def test_windows_job(tmp_path):
     finally:
         child.stop()
     assert not child.alive()
+
+
+def test_lora_temporary_paths_for_existing_installation(manager):
+    from pathlib import Path
+    from velvet.ai_lab import loras
+
+    folder = manager.storage.folder("models") / "LoRA"
+    assert loras.catalog(manager.storage)["files"] == []
+    assert folder.is_dir()
+    with loras.paths(manager.storage) as args:
+        assert args[0] == "--extra-model-paths-config"
+        config = Path(args[1])
+        assert json.loads(config.read_text()) == {"velvet_lora": {"loras": str(folder), "is_default": True}}
+    assert not config.exists()

@@ -130,7 +130,7 @@ def apply(graph, strength):
     graph["11"] = {"class_type": "IPAdapterModelLoader", "inputs": {"ipadapter_file": ADAPTER}}
     graph["12"] = {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": VISION}}
     graph["13"] = {"class_type": "IPAdapterAdvanced", "inputs": {
-        "model": ["1", 0], "ipadapter": ["11", 0], "clip_vision": ["12", 0], "image": ["10", 0],
+        "model": graph["7"]["inputs"]["model"], "ipadapter": ["11", 0], "clip_vision": ["12", 0], "image": ["10", 0],
         "weight": strength / 100, "weight_type": "linear", "combine_embeds": "concat",
         "start_at": 0.0, "end_at": 1.0, "embeds_scaling": "V only",
     }}

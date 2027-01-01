@@ -288,3 +288,11 @@
   main.lab, main.local-gallery, .shell .chat { background-image:none; }
   .lab .lab-plots, .memory-check article { content-visibility:auto; contain-intrinsic-size:auto 260px; }
 }
+.lora-panel .lora-add { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.lora-panel .lora-add label { flex:1 1 175px; overflow-wrap:anywhere; }
+.lora-panel .lora-add label:not(.check) + button { align-self:end; }
+.lora-row { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; border-top:1px solid var(--line); padding-top:10px; }
+.lora-row input[type=range] { width:100%; padding:0; accent-color:var(--accent); }
+.lora-panel[open] > :not(summary) { display:block; margin-top:12px; }
+.lora-panel[open] > .reference-actions, .lora-panel[open] > .lora-add { display:flex; }
+.lora-panel[open] > .lora-row { display:grid; }

@@ -9,7 +9,7 @@ from pydantic import Field, StrictFloat, StrictInt, model_validator
 
 from ..engine_catalog import relative_name
 from ..engines import MODEL_FOLDERS, EngineError
-from . import face
+from . import face, loras
 from .config import StrictModel, bundled_root, local_path, read_json, relative_path
 from .registry import Components, Identifier, WorkflowSpec
 
@@ -87,7 +87,7 @@ class ImageLibrary(StrictModel):
 def validate_links(graph, output, *, runtime=False):
     allowed = NODES
     if runtime:
-        allowed = NODES | {"LoadImage", "VAEEncode", "VAEDecodeTiled", "ModelComputeDtype",
+        allowed = NODES | {"LoraLoader", "LoadImage", "VAEEncode", "VAEDecodeTiled", "ModelComputeDtype",
                            "CLIPVisionLoader", "IPAdapterModelLoader", "IPAdapterAdvanced", "SetLatentNoiseMask"}
     seen = set()
     visiting = set()
@@ -250,12 +250,14 @@ def describe(storage):
             defaults[param] = n["inputs"][field]
         profiles[key] = {"label": profile.label, "style": profile.prompt_style, "defaults": defaults,
                          "slots": {s: MODEL_FOLDERS[SLOTS[s][0]] for s in profile.components}}
-    return {"profiles": profiles, "constraints": config.param_constraints, "models": data.models,
+    return {"loras": loras.catalog(storage), "profiles": profiles, "constraints": config.param_constraints, "models": data.models,
             "face_files": face.components(storage), "groups": comfy_catalog(storage, False)["groups"]}
 
 
 def configure_run(graph, body, filename):
     """Only modify known ports on an already authenticated, bound graph."""
+    if body.loras:
+        loras.apply(graph, body.loras)
     if body.cpu_encoder:
         graph["2"]["inputs"]["device"] = "cpu"
     if body.bf16:

@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool
 
 from ..engine_archive import check_space
 from ..engines import EngineError, managed_dir
+from .loras import Stack
 from .config import StrictModel, read_json, write_json
 from .image_graphs import Binding, address, build, library
 from .telemetry import MIB
@@ -31,6 +32,7 @@ class Edit(StrictModel):
 
 
 class Recipe(StrictModel):
+    loras: Stack = Field(default_factory=list)
     scene: str = Field(default="", max_length=4096)
     binding: Binding
     params: dict[str, int | float | str]
@@ -101,7 +103,7 @@ def snapshot(body, original):
     memory = "gpu" if not body.allow_ram else "conserve" if body.binding.memory_mode == "conserve" else "balanced"
     item.characters = body.gallery.characters
     item.recipe = Recipe(
-        binding=body.binding, params=params, scene=body.gallery.scene, memory=memory,
+        binding=body.binding, loras=body.loras, params=params, scene=body.gallery.scene, memory=memory,
         tiled_vae=body.tiled_vae, cpu_encoder=body.cpu_encoder, bf16=body.bf16,
         reference=body.reference.mode if body.reference else None,
         strength=body.reference.strength if body.reference else None,

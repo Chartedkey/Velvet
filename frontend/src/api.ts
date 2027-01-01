@@ -14,7 +14,7 @@ export async function request<T = unknown>(path: string, method = 'GET', body?: 
     body: form ? body : body ? JSON.stringify(body) : undefined,
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.message || 'Не удалось выполнить операцию.');
+  if (!response.ok) throw Object.assign(new Error(result.message || 'Не удалось выполнить операцию.'), {code:result.code});
   return result as T;
 }
 

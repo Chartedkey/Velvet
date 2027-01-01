@@ -6,7 +6,7 @@ import { chain, type Stage, type Route } from './photoRoutes';
 export const stages:Record<string,string>={vision:'Визуальный анализ',interpret:'Осмысление',reply:'Ответ',direct:'Прямой ответ'};
 type Attempt={tokens?:number|null; chars:number; issue?:'characters'|'limit'|'empty'|null};
 type Step=Placement & {brief_attempts?:Attempt[];partial?:boolean;stage:Stage;num_ctx?:number;num_predict?:number;think?:boolean;memory_rechecks?:number;reused?:boolean;warm:boolean;total_ms:number;ttft_ms:number;load_ms:number;switch_ms?:number;release_ms?:number;peak_vram:number;peak_ram:number;limited?:boolean};
-type Answer={route:number;text:string;positive?:string;steps:Step[];observation:string;summary:string;total_ms:number};
+type Answer={text_only?:boolean;route:number;text:string;positive?:string;steps:Step[];observation:string;summary:string;total_ms:number};
 export type Series=Run & {answers?:Answer[];shared_metrics?:Step;index?:number;count?:number;stage?:Stage;blind?:boolean;route?:number;model?:string;
   progress?:{route:number;stage:Stage;text:string;metrics:Step}[]};
 const sec=(value:number)=>(value/1000).toLocaleString('ru-RU',{maximumFractionDigits:2})+' с';
@@ -54,7 +54,7 @@ function Scores() {
   </details>;
 }
 
-export function PhotoAnswers({result,routes,repeat}:{result:Series;routes:Route[];repeat:(route:Route,text:string)=>void}) {
+export function PhotoAnswers({result,routes,repeat}:{result:Series;routes:Route[];repeat:(route:Route,text:string,observation:string)=>void}) {
   const [revealed,reveal]=useState(false);
   const [winner,choose]=useState<number>();
   const blind=result.blind&&!revealed;
@@ -73,7 +73,7 @@ export function PhotoAnswers({result,routes,repeat}:{result:Series;routes:Route[
         const first=steps.slice(0,-1).reduce((sum,m)=>sum+m.total_ms,0)+steps[steps.length-1].ttft_ms;
         return <article className="route-row" key={i}>
           {comparing&&<strong>Ответ {i+1}{winner===i?' · Мой выбор':''}</strong>}
-          {!blind&&<small>{chain(route)}</small>}
+          {!blind&&<small>{answer.text_only?'Без фото · '+(route.reply||route.vision):chain(route)}</small>}
           {comparing&&<p>{answer.text}</p>}
           {steps.some(s=>s.limited)&&<small className="model-warning">Достигнут лимит ответа.</small>}
           {!blind && <>
@@ -90,7 +90,7 @@ export function PhotoAnswers({result,routes,repeat}:{result:Series;routes:Route[
             <Scores/>
             <button type="button" className="button small subtle" aria-pressed={winner===i}
               onClick={()=>{choose(i);reveal(true);}}>Выбрать ответ {i+1}</button>
-            {!blind&&<button type="button" className="text-button" onClick={()=>repeat(route,answer.text)}>Продолжить с этой связкой</button>}
+            {!blind&&<button type="button" className="text-button" onClick={()=>repeat(route,answer.text,answer.observation)}>Продолжить с этой связкой</button>}
           </>}
         </article>;
       })}

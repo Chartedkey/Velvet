@@ -117,6 +117,10 @@ def probe_api(kind: str) -> str:
         raise EngineError("Локальный API недоступен или вернул неожиданный ответ. Запустите движок и проверьте порт.") from error
 
 
+class EngineBusy(EngineError):
+    """The exclusive engine operation is held by another request."""
+
+
 class EngineSetup:
     def __init__(self, storage: Storage):
         self.storage = storage
@@ -209,7 +213,7 @@ class EngineSetup:
     def operation(self, kind: str, action: str):
         with self.lock:
             if self.running:
-                raise EngineError("Дождитесь завершения текущей операции с движком.")
+                raise EngineBusy("Дождитесь завершения текущей операции с движком.")
             self.cancel.clear()
             self.running = {"kind": kind, "action": action, "cancellable": False}
         try:

@@ -978,3 +978,25 @@ def test_reject_unsafe_loras(lab):
     for adapters in invalid:
         assert lab.client.post(URL, json={**payload(), "loras": adapters}).status_code == 422
     assert not lab.graphs
+
+
+def test_saved_model_picks(lab, tmp_path):
+    url = LAB + "/models/picks"
+    library = {"models": {key: payload()["binding"] for key in ("first", "second")}}
+    assert lab.client.put(URL, json=library).is_success
+    assert lab.client.get(URL).json()["picks"] == {"favorites": [], "last": {}}
+    for change in ({"favorite": True}, {"favorite": True}, {"view": "studio"}):
+        assert lab.client.put(url, json=dict(change, id="first")).is_success
+    assert lab.client.put(url, json={"id": "second", "view": "lab"}).is_success
+    picks = lab.client.get(URL).json()["picks"]
+    assert picks == {"favorites": ["first"], "last": {"lab": "second", "studio": "first"}}
+    assert lab.client.put(url, json={"id": "first", "favorite": False}).json()["favorites"] == []
+    assert lab.client.put(url, json={"id": "unknown", "favorite": True}).status_code == 409
+    for invalid in ({}, {"id": "../"}, {"favorite": "true"}, {"favorite": True, "view": "studio"}):
+        assert lab.client.put(url, json={"id": "first", **invalid}).status_code == 422
+    path = tmp_path / "Data" / "image-preferences.json"
+    path.write_text("invalid")
+    data = lab.client.get(URL).json()
+    assert data["picks_error"] and data["models"]["first"]
+    assert lab.client.put(url, json={"id": "first", "favorite": True}).status_code == 409
+    assert path.read_text() == "invalid"

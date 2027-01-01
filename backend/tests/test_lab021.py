@@ -167,3 +167,32 @@ def test_photo_presets_no_image_or_conversation(lab):
     item, = c.get(PRESETS).json()["items"]
     assert item["context"]["role"] == "Тренер"
     assert c.delete(PRESETS, params={"title": config["title"]}).json()["items"] == []
+
+
+@pytest.mark.parametrize("route", [DIRECT, PAIR, FULL])
+def test_text_followup(lab, route):
+    setup_series(lab)
+    previous = [{"message": str(i), "reply": "Ответ " + str(i)} for i in range(10)]
+    context = {"role": "Друг"}
+    followup = {"observation": "Книга"} if route.get("reply") else {"reaction": "Прочитаем?"}
+    options = dict(data=None, message="Продолжим?", routes=[route], context=context, followup=followup)
+    job = finish(lab, begin(lab, previous=previous, **options))
+    assert job["answers"][0]["text_only"] and len(job["answers"][0]["steps"]) == 1
+    request, = chats(lab)
+    assert "images" not in str(request) and len(request["messages"]) == 22
+    assert request["model"] == route.get("reply", MODEL)
+    assert "Друг" in str(request) and next(iter(followup.values())) in str(request)
+    assert not lab.client.get("/api/v1/state").json()["messages"]
+    long = [{"message": str(i), "reply": "к"*2300} for i in range(20)]
+    assert finish(lab, begin(lab, previous=long, **options))["status"] == "completed"
+    messages = chats(lab)[-1]["messages"]
+    assert 4 <= len(messages) < 12 and messages[-3]["content"] == "19"
+    for patch in ({"data": photo()["data"]}, {"frame": "a"*32}, {"consent": False}, {"mode": "probe"},
+                  {"retry": "b"*32}, {"previous": []}, {"previous": long + previous}, {"message": " "}):
+        assert lab.client.post(URL, json=body(**{**options, "previous": previous, **patch})).status_code == 422
+
+
+def test_catalog_busy_is_recoverable(lab):
+    with lab.manager.operation("comfyui", "start"):
+        result = lab.client.post("/api/v1/engines/ollama/models")
+        assert result.status_code == 409 and result.json()["code"] == "engine_busy"

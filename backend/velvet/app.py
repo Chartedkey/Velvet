@@ -19,7 +19,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from . import chat_photos, dialogue, history, ollama_import, recall
-from .ai_lab import gallery, image_graphs, loras, model_inspector, model_notes, projects, prompts, reactions
+from .ai_lab import gallery, image_graphs, loras, model_inspector, model_notes, model_picks, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.persona_assistant import PersonaRequest
@@ -35,7 +35,7 @@ from .db import COLLECTIONS, active_id, adopt_unowned, data_path, get, open_data
 from .demo import DEMO
 from .desktop_control import UpdateGate
 from .engine_runtime import EngineManager, Preferences
-from .engines import EngineError, engine_issue
+from .engines import EngineBusy, EngineError, engine_issue
 from .jobs import ACTIVE, Jobs, identifier, public_job, stamp
 from .personas.configuration import catalog, resolve_settings
 from .personas.models import Persona
@@ -521,7 +521,13 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @app.post(prefix + "/messages")
     async def send(body: Message):
         photo = None
-        if body.photo:
+        if body.frame:
+            try:
+                raw = await asyncio.to_thread(gallery.portrait_source, image_manager().storage, body.frame)
+                photo = await asyncio.to_thread(reactions.normalize_photo, raw, limit=gallery.IMAGE_LIMIT)
+            except (EngineError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+                fail("photo", "Не удалось открыть кадр Студии.")
+        elif body.photo:
             try:
                 raw = base64.b64decode(body.photo, validate=True)
                 photo = await asyncio.to_thread(reactions.normalize_photo, raw)
@@ -1050,11 +1056,22 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     def gallery_delete(key: str):
         return gallery_call(gallery.item, key, delete=True)
 
+    @app.put(prefix + "/lab/models/picks")
+    def update_model_pick(body: model_picks.Edit):
+        try:
+            return model_picks.preferences(image_manager().storage, body)
+        except EngineError as error:
+            fail("model_picks", str(error), 409)
+
     @app.get(prefix + "/lab/images")
     def image_settings():
         manager = image_manager()
         try:
             result = image_graphs.describe(manager.storage)
+            try:
+                result["picks"] = model_picks.preferences(manager.storage)
+            except EngineError as error:
+                result["picks_error"] = str(error)
             try:
                 result["notes"] = model_notes.library(manager.storage)
             except EngineError as error:
@@ -1194,6 +1211,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             result = manager.run(kind, action)
             record(storage, kind, action, "cancelled" if result.get("message") == "Выбор отменён." else "ok")
             return result
+        except EngineBusy as error:
+            fail("engine_busy", str(error), 409)
         except (EngineError, OSError, subprocess.SubprocessError) as error:
             record(storage, kind, action, "timeout" if isinstance(error, subprocess.TimeoutExpired) else "error")
             fail("engine_setup", engine_issue(error), 409)

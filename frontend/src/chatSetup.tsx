@@ -1,3 +1,4 @@
+import { ImagePicker, useImageConfig } from './imagePicker';
 import { useState } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { FaceCrop, initialCrop, type Photo } from './faceCrop';
@@ -20,7 +21,7 @@ export function ChatSetup({ persona, portrait, config, preferred, close, saved, 
   const [adapter,setAdapter] = useState<FaceAdapter>(config?.pictures?.adapter || 'plus');
   const [strength,setStrength] = useState(config?.pictures?.strength ?? 80);
   const [denoise,setDenoise] = useState(config?.pictures?.denoise ?? 40);
-  const [images, setImages] = useState<Config>();
+  const [images, setImages] = useImageConfig();
   const [picture, setPicture] = useState(config?.pictures?.model || '');
   const [helper, setHelper] = useState(config?.pictures?.helper || '');
   const [crop, setCrop] = useState(config?.pictures?.portrait === portrait ? config?.pictures?.crop : null);
@@ -69,15 +70,8 @@ export function ChatSetup({ persona, portrait, config, preferred, close, saved, 
         <summary>Фото персонажа · {picture?'настроено':'выбрать модель'}</summary>
         <div className="form-section">
           <small>Попросите фото в чате. Помощник составит промт по внешности, стилю и последним репликам. Оригинал останется в Галерее, копия — в переписке.</small>
-          <label>Модель Студии<select value={picture} disabled={busy} onChange={e=>{
-            setPicture(e.target.value); setCrop(null); setPhoto(undefined);
-          }}>
-            <option value="">Не выбрана</option>
-            {picture && !binding && <option value={picture}>{picture}{images?' · недоступна':''}</option>}
-            {Object.entries(images?.models||{}).map(([id,item])=><option key={id} value={id}>
-              {item.display_name || item.components.checkpoint || item.components.diffusion_model || id}
-            </option>)}
-          </select></label>
+          <ImagePicker view="chat" data={images} value={picture} disabled={busy}
+            select={id=>{setPicture(id);setCrop(null);setPhoto(undefined);}}/>
           {images && !Object.keys(images.models).length &&
             <small>Откройте «Тестирование ИИ» → «Изображения», выберите модель и нажмите «Сохранить настройки модели».</small>}
           {picture && <>

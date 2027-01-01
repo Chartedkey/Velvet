@@ -237,3 +237,25 @@ def test_private_errors(lab, stage, reason, hint):
     message = result["error"]["message"]
     assert hint in message and "HTTP 400" in message and "private-input" not in str(result)
     assert ("загрузка модели" if stage == "generate" else "ответ модели") in message
+
+
+def test_studio_frame_in_character_conversation(lab):
+    import base64
+
+    enable(lab)
+    setup_series(lab)
+    frame = "a"*32
+    folder = lab.manager.storage.root / "Media/Studio"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (frame + ".png")).write_bytes(base64.b64decode(photo()["data"]))
+    for invalid in ({"consent": False}, {"frame": "../"}, {"photo": photo()["data"]}, {"picture": "text"}):
+        body = dict(request_id="no", content="", frame=frame, consent=True)
+        assert lab.client.post(MESSAGES, json={**body, **invalid}).status_code == 422
+    missing = dict(request_id="missing", content="", frame="f"*32, consent=True)
+    assert lab.client.post(MESSAGES, json=missing).status_code == 400
+    done(lab, send(lab, "", frame=frame, consent=True))
+    done(lab, send(lab, "А дальше?", "next", picture="text"))
+    first, response, followup = chats(lab)
+    assert "images" in first["messages"][-1]
+    assert "images" not in str([response, followup]) and "Ужин" in str(followup)
+    assert state(lab)["messages"][-4]["photo_id"]

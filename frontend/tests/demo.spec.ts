@@ -1768,7 +1768,8 @@ test('photo session checks vision, compares complete routes blind and continues 
   await box.getByLabel('Ваше сообщение').fill('Мне понравился интерьер');
   await button('Продолжить обсуждение').click();
   await expect(button('Повторить ответ')).toBeVisible();
-  expect(calls[2]).toMatchObject({routes:[{vision:second}],previous:[{message:'Как тебе это кафе?',reply:'Тёплый вечер в кафе. Как прошла встреча?'}]});
+  expect(calls[2]).not.toHaveProperty('data');
+  expect(calls[2]).toMatchObject({followup:{reaction:'Тёплый вечер в кафе. Как прошла встреча?'},routes:[{vision:second}],previous:[{message:'Как тебе это кафе?',reply:'Тёплый вечер в кафе. Как прошла встреча?'}]});
   await button('Сравнить реакции').click();
   await box.getByLabel('Режим обработки фото').first().selectOption('3');
   await box.getByLabel('Осмысление ситуации').selectOption(vision);
@@ -2022,4 +2023,118 @@ test('long conversation pages, context peaks and approval of a sourced episode',
   expect(note.keywords).toContain('новоселье');
   await nav(page,'Чат');
   await expect(button('В память · 1')).toHaveCount(0);
+});
+
+test('photo followups reuse the observation and character chat stays separate',async({page})=>{
+  const {calls,vision}=await photoFixture(page);
+  await page.route('**/api/v1/engines/ollama/models',r=>r.fulfill({status:409,json:{code:'engine_busy',message:'Занято'}}),{times:1});
+  await page.route('**/api/v1/lab',r=>r.fulfill({json:{
+    enabled:true,preferences:{selection:vision},state:'idle',owned:{},gpu:{source:'nvml',total:12288,free:10800},queue:[],
+  }}));
+  const sent:object[]=[],messages:object[]=[];
+  await page.route('**/api/v1/state', async route=>{
+    const data=await (await route.fetch()).json();
+    return route.fulfill({json:{...data,chat:data.character?{model:'prose:12b',vision}:null,messages}});
+  });
+  await page.route('**/api/v1/messages',route=>{
+    const body=route.request().postDataJSON();
+    sent.push(body);
+    const id=String(sent.length);
+    const meta={created_at:new Date().toISOString(),provider:'ollama'};
+    messages.push({...meta,id,role:'user',content:body.content});
+    messages.push({...meta,id:'r'+id,role:'assistant',content:'Ответ персонажа '+id,source:id});
+    return route.fulfill({json:{id,kind:'chat',local:true,status:'running',text:''}});
+  });
+  await page.route('**/api/v1/jobs/*/events',r=>r.fulfill({contentType:'text/event-stream',
+    body:'data: '+JSON.stringify({id:r.request().url().split('/').at(-2),kind:'chat',local:true,status:'completed',text:''})+'\n\n'}));
+  await reset(page);
+  await page.getByRole('button',{name:'Открыть демо'}).click();
+  await page.getByLabel('Сообщение',{exact:true}).fill('Черновик чата');
+  await nav(page,'Тестирование ИИ');
+  await page.getByRole('button',{name:'Реакции на фото'}).click();
+  await page.getByRole('button',{name:'Выбрать фото и обсудить'}).click();
+  const box=page.getByRole('dialog',{name:'Обсудить изображение'});
+  const button=(name:string)=>box.getByRole('button',{name,exact:true});
+  await expect(box.getByText(/Повторим проверку/)).toBeVisible();
+  await expect(box.getByLabel('Модель со зрением')).toHaveValue(vision);
+  await box.getByLabel('Фотография с компьютера').setInputFiles('public/portrait.webp');
+  await box.getByLabel('У меня есть право').check();
+  await box.getByLabel('Режим обработки фото').selectOption('3');
+  await button('Отправить изображение').click();
+  for(let n=1;n<4;n++){
+    await box.getByLabel('Ваше сообщение').fill('Личная реплика '+n);
+    await button('Продолжить обсуждение').click();
+    await expect(button('Рассмотреть ещё раз')).toBeVisible();
+    expect(calls[n]).toMatchObject({followup:{observation:'Человек в кафе.'}});
+    expect(calls[n].previous).toHaveLength(n);
+    expect(calls[n]).not.toHaveProperty('data');
+    expect(calls[n]).not.toHaveProperty('frame');
+  }
+  await box.getByLabel('Ваше сообщение').fill('А что на столе?');
+  await button('Рассмотреть ещё раз').click();
+  await expect(button('Продолжить обсуждение')).toBeDisabled();
+  expect(calls[4]).toHaveProperty('data');
+  expect(calls[4].previous).toHaveLength(2);
+  expect(sent).toHaveLength(0);
+  await button('С персонажем').click();
+  await box.getByLabel('Сообщение персонажу').fill('Посмотри');
+  await button('Отправить фото персонажу').click();
+  await expect(box.getByText('Ответ персонажа 1')).toBeVisible();
+  expect(sent[0]).toMatchObject({photo:expect.any(String),consent:true,content:'Посмотри',model:'prose:12b',persona_id:expect.any(String)});
+  expect(JSON.stringify(sent)).not.toContain('Личная реплика');
+  await box.getByLabel('Сообщение персонажу').fill('Пойдём туда?');
+  await button('Отправить сообщение').click();
+  await expect(box.getByText('Ответ персонажа 2')).toBeVisible();
+  expect(sent[1]).toMatchObject({picture:'text',content:'Пойдём туда?'});
+  expect(sent[1]).not.toHaveProperty('photo');
+  await box.screenshot({path:'../docs/screenshots/photo-chat-033.png',animations:'disabled'});
+  await button('Продолжить в основном чате').click();
+  await expect(page.getByLabel('Сообщение',{exact:true})).toHaveValue('Черновик чата');
+  await expect(page.getByText('Ответ персонажа 2')).toBeVisible();
+});
+
+test('image favorites are shared, searchable and restore the last selection per view',async({page})=>{
+  await page.route('**/api/v1/lab',r=>r.fulfill({json:{enabled:true,preferences:{},state:'idle',owned:{},gpu:{source:'nvml',total:12288,free:10800},queue:[]}}));
+  const number={type:'int',min:0,max:9007199254740991,step:1};
+  const picks:{favorites:string[];last:Record<string,string>}={favorites:[],last:{studio:'b'}};
+  const preset=(name:string,file:string)=>({profile:'illustrious',components:{checkpoint:file+'.safetensors'},defaults:{},display_name:name});
+  await page.route('**/api/v1/lab/images',r=>r.fulfill({json:{
+    picks,models:{a:preset('Акварель','a'),b:preset('Графика','b'),c:preset('Сказка','c')},
+    profiles:{illustrious:{label:'SDXL',style:'tags',slots:{checkpoint:'Checkpoints'},
+      defaults:{width:832,height:1216,steps:26,seed:0,negative:'',cfg:4.5}}},
+    groups:[{directory:'Checkpoints',files:['a','b','c'].map(key=>({name:key+'.safetensors',bytes:1024}))}],
+    notes:{'Checkpoints/c.safetensors':'Хорошо рисует лес и горы.'},
+    constraints:{width:number,height:number,steps:number,seed:number,cfg:{...number,type:'float'}},
+  }}));
+  await page.route('**/api/v1/lab/models/picks',r=>{
+    const {view,id,favorite}=r.request().postDataJSON();
+    if(view)picks.last[view]=id;
+    else picks.favorites=favorite?[id]:[];
+    return r.fulfill({json:picks});
+  });
+  await reset(page);
+  await nav(page,'Тестирование ИИ');
+  await page.getByRole('button',{name:'Изображения',exact:true}).click();
+  const lab=page.getByRole('combobox',{name:'Мои модели',exact:true});
+  await lab.selectOption('c');
+  await page.getByRole('button',{name:'Добавить в избранное',exact:true}).click();
+  await expect(lab.locator('optgroup').first().locator('option')).toHaveText('Сказка');
+  await page.getByRole('button',{name:'Поиск и избранное'}).click();
+  await page.getByLabel('Только избранные').check();
+  await page.getByLabel('Поиск модели изображения').fill('ГОРЫ');
+  await expect(lab.locator('option')).toHaveCount(2);
+  await page.locator('.lab-selector').screenshot({path:'../docs/screenshots/picks-033.png',animations:'disabled'});
+  await nav(page,'Студия');
+  const studio=page.getByRole('combobox',{name:'Модель изображения',exact:true});
+  await expect(studio).toHaveValue('b');
+  await studio.selectOption('c');
+  await page.getByRole('button',{name:'Убрать из избранного',exact:true}).click();
+  await expect(studio.locator('optgroup')).toHaveCount(0);
+  await nav(page,'Тестирование ИИ');
+  await expect(lab).toHaveValue('c');
+  await expect(lab.locator('optgroup')).toHaveCount(0);
+  await page.reload();
+  await nav(page,'Тестирование ИИ');
+  await page.getByRole('button',{name:'Изображения',exact:true}).click();
+  await expect(lab).toHaveValue('c');
 });

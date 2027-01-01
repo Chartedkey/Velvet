@@ -1,3 +1,4 @@
+import type { Adapter } from './loras';
 import { DiscussPhoto } from './reactions';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Check, Columns2, Download, FolderInput, Heart, Images, Maximize2, Minimize2, RefreshCw, Shuffle, Trash2, X } from 'lucide-react';
@@ -12,6 +13,7 @@ type Frame = {
 };
 type Shelf = { items:Frame[]; skipped:number };
 export type Recipe = {
+  loras?:Adapter[];
   binding:{profile:string; components:Record<string,string>; prompt_style:string};
   params:Record<string,string|number> & {positive:string; negative?:string; seed:number};
   memory:string; tiled_vae:boolean; cpu_encoder:boolean; bf16:boolean; scene:string;
@@ -68,6 +70,7 @@ function Parameters({frame, restore, edit, busy}: {
         <p>Шаги {p.steps} · {p.sampler} · {p.scheduler}{p.cfg!=null && ' · CFG '+p.cfg}
           {p.clip_skip!=null && ' · CLIP '+p.clip_skip}
           {recipe.tiled_vae && ' · VAE по частям'}{recipe.cpu_encoder && ' · Энкодер на CPU'}{recipe.bf16 && ' · BF16'}</p>
+        {recipe.loras?.map(item=><p key={item.name}>LoRA · {item.name} × {item.strength}</p>)}
         {recipe.reference && <p>{recipe.reference==='face'?'Лицо':'Референс'} · {recipe.strength} %</p>}
         {recipe.detail && <p>{recipe.detail.prompt} · {recipe.detail.strength} % · Перерисовка {recipe.detail.denoise} % · {recipe.detail.resolution} px</p>}
       </details>

@@ -1,3 +1,4 @@
+import { LoraPanel, useLoras, type LoraCatalog } from './loras';
 import { DiscussPhoto } from './reactions';
 import { useEffect, useRef, useState } from 'react';
 import { Bookmark, Download, FileUp, Images, Library, Plus, RefreshCw, Save, SlidersHorizontal, Sparkles, Square } from 'lucide-react';
@@ -20,6 +21,7 @@ type Model = { display_name?: string; memory_mode?: string; prompt_style?: strin
 type Models = Record<string, Model>;
 type Profile = { label: string; style: string; defaults: Values; slots: Record<string, string> };
 export type Config = {
+  loras?: LoraCatalog;
   notes?: Record<string, string>; notes_error?: string;
   face_files?: FaceFile[]; models: Models; profiles: Record<string, Profile>;
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
@@ -56,6 +58,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   const [modelId, setModelId] = useState('');
   const [profileId, setProfileId] = useState('');
   const [files, setFiles] = useState<Record<string, string>>({});
+  const loras = useLoras(profileId, files.checkpoint || files.diffusion_model, config?.loras);
   const [params, setParams] = useState<Values>({});
   const [prompt, setPrompt] = useState('');
   const [negative, setNegative] = useState('');
@@ -94,6 +97,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       setRequiredPhoto(undefined);
     }
     setTiled(false); setCpuEncoder(false); setBf16(false);
+    loras.reset();
     setModelId(id); setProfileId(key); setFiles(model?.components || {});
     setParams({ ...noPrompt(data.profiles[key].defaults), ...model?.defaults, seed: model?.defaults.seed ?? '' });
     setMemory(model?.memory_mode || 'gpu'); setDisplayName(model?.display_name || '');
@@ -165,6 +169,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
     if (recipe.memory!=='gpu' && !window.confirm('Разрешить размещение весов в RAM для этого кадра?'+
       (recipe.cpu_encoder?' Текстовый энкодер будет работать на CPU.':''))) return;
     select(data,matching[0]);
+    loras.reset(recipe.loras);
     setAdvanced(true); setStyle(recipe.binding.prompt_style || 'auto');
     setTiled(recipe.tiled_vae); setCpuEncoder(recipe.cpu_encoder); setBf16(recipe.bf16); setMemory(recipe.memory);
     setParams({...noPrompt(defaults),...settings,seed:variation?'':settings.seed});
@@ -175,7 +180,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
     studio.dismiss();
     setNote(variation?'Вариация подготовлена. При запуске будет выбран случайный Seed.':'Параметры кадра восстановлены. Проверьте их перед запуском.');
   }
-  const canSubmit = !restore && !requiredPhoto && (!studio || !saveRecipe || validNames(characters)) && available && valid && ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
+  const canSubmit = loras.ready && !restore && !requiredPhoto && (!studio || !saveRecipe || validNames(characters)) && available && valid && ready && faceReady && !blocked && !disabled && (!detail || !!detail.prompt.trim()) &&
     (manual ? !!detail.scene : !!prompt.trim() && helper.ready);
   const originalUrl = result?.original ? API + output + '/' + result.original : '';
   const resultUrl = result?.image ? API + output + '/' + result.id : undefined;
@@ -190,7 +195,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       requestAnimationFrame(() => document.querySelector('.face-oval')?.scrollIntoView({block:'center'}));
     });
   }
-  const bytes = selected.reduce((n, row) => n + (row.file?.bytes || 0), 0);
+  const bytes = loras.bytes + selected.reduce((n, row) => n + (row.file?.bytes || 0), 0);
   const tags = (style === 'auto' ? profile.style : style) === 'tags';
   const binding: Model = { display_name: displayName.trim(), memory_mode: memory, prompt_style: style, profile: profileId, components: files, defaults: noPrompt(params) };
   const allowEncoder = memory !== 'gpu' && !!profile.slots.text_encoder;
@@ -270,12 +275,12 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
     if (used?.scene) archive.record(used);
     setUsedPrompt(used);
     setUsedScene(manual ? detail.scene : undefined);
-    setUsedModel([nameOf(binding), profile?.label, tags ? 'Теги' : 'Связное описание',
+    setUsedModel([nameOf(binding), profile?.label, ...loras.active.map(a=>'LoRA '+a.name+' × '+a.strength), tags ? 'Теги' : 'Связное описание',
       detail ? (manual ? 'Готовая сцена' : 'Сцена ' + detail.sceneStrength + ' %') + ' · Лицо ' + detail.strength + ' %' :
         reference && (faceMode ? 'Лицо · IP-Adapter ' : 'Референс ') + strength(reference) + ' %', plusFace && 'Plus Face', tiled && 'VAE по частям',
       allowEncoder && cpuEncoder && 'Энкодер на CPU', allowBf16 && bf16 && 'BF16'].filter(Boolean).join(' · '));
     const metadata = {characters:names(characters),scene:manual?'':linked.scene||''};
-    const body = { binding,
+    const body = { binding, ...(loras.active.length ? {loras:loras.active} : {}),
       allow_ram: memory !== 'gpu',
       ...(reference && profileId === 'illustrious' ? { reference: {
         data: reference.url.split(',')[1], mode:reference.mode, strength:strength(reference),
@@ -426,6 +431,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
               files={faceFiles} refresh={() => void perform(async () => setConfig(await request<Config>(endpoint)))}
               busy={setBusy} disabled={disabled}/>
             : <small className="muted">Референс доступен в профиле Illustrious / SDXL.</small>)}
+          {(!simple || !!loras.rows.length) && <LoraPanel state={loras} disabled={disabled}
+            refresh={()=>void perform(async()=>setConfig(await request<Config>(endpoint)))}/>}
           {!simple && <><label>Размещение весов<select value={memory} disabled={disabled} onChange={e => {
             setMemory(e.target.value); setCpuEncoder(false); setBf16(false);
           }}>
@@ -552,6 +559,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
         {format}
         {selected.map(({ key, options, file }) => <label key={key}>{labels[key]}
           <select value={files[key] || ''} required disabled={disabled} onChange={e => {
+            if (key===mainSlot) loras.reset();
             setFiles({ ...files, [key]: e.target.value }); setMemory('gpu');
             setTiled(false); setBf16(false); setCpuEncoder(false);
           }}>
@@ -566,7 +574,10 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
         {parameters}
         <button type="button" className="button subtle" disabled={!ready || disabled} onClick={() => {
           const id = modelId || 'model_' + crypto.randomUUID();
-          void perform(() => save({ ...data.models, [id]: binding }, id));
+          void perform(async () => {
+            await save({ ...data.models, [id]: binding }, id);
+            loras.setRows(loras.rows);
+          });
         }}><Save size={16}/>Сохранить настройки модели</button>
         <small className="muted">Сохраняются название, формат, размещение весов и параметры. Тексты промтов и случайный Seed не записываются.</small>
       </section>}

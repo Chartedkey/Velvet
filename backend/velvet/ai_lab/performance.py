@@ -50,6 +50,8 @@ def image_report(image):
     for flag in ("tiled_vae", "cpu_encoder", "bf16"):
         if getattr(image, flag):
             parameters[flag] = 1
+    if image.loras:
+        parameters["lora_count"] = len(image.loras)
     if image.reference:
         parameters["reference_strength"] = image.reference.strength
         parameters["reference_mode"] = image.reference.mode

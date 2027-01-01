@@ -19,7 +19,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
 from . import chat_photos, dialogue, history, ollama_import, recall
-from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts, reactions
+from .ai_lab import gallery, image_graphs, loras, model_inspector, model_notes, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
 from .ai_lab.persona_assistant import PersonaRequest
@@ -949,6 +949,13 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
     @app.delete(prefix + "/lab/prompt-history")
     def clear_history():
         return prompt_history(clear=True)
+
+    @app.post(prefix + "/lab/loras/inspect")
+    def inspect_adapters(body: loras.Selection):
+        try:
+            return loras.inspect(image_manager().storage, body)
+        except EngineError as error:
+            fail("lora_header", str(error), 409)
 
     @app.post(prefix + "/lab/models/inspect")
     def inspect_image_model(body: model_inspector.Selection):

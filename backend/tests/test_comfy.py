@@ -613,9 +613,9 @@ def test_missing_face_adapter_prevents_both_passes(lab, monkeypatch):
     assert lab.client.post(URL, json=body).status_code == 422
 
 
-def write_model(path, shapes):
+def write_model(path, shapes, **metadata):
     import math
-    header = {"__metadata__": {"note": "private fixture"}}
+    header = {"__metadata__": {"note": "private fixture", **metadata}}
     cursor = 0
     for name, shape in shapes.items():
         end = cursor + math.prod(shape)
@@ -868,3 +868,113 @@ def test_persona_outfits_are_named_and_portable(lab):
     assert c.put(path, json=doc | {"outfits": [item]}).is_success
     assert c.get(path + "/export").json()["outfits"] == [item]
     assert c.get(LAB + "/appearances").json()["items"][0]["outfits"] == [item]
+
+
+LORA_URL = LAB + "/loras/inspect"
+STYLE = "style.safetensors"
+LIGHT = "set/light.safetensors"
+ADAPTERS = [{"name": STYLE, "strength": .45}, {"name": LIGHT, "strength": 1.15}]
+PAIRS = {"layer.lora_down.weight": [2, 5], "layer.lora_up.weight": [6, 2]}
+MARKERS = {
+    "illustrious": {"model.diffusion_model.input_blocks.0.0.weight": [320, 4, 3, 3],
+                    "model.diffusion_model.label_emb.0.0.weight": [1280, 2816]},
+    "moss": {"shared_block_modulation.weight": [1], "layers.0.proj.ffn_up_gate.weight": [1]},
+    "anima": {"blocks.0.mlp.layer1.weight": [1], "llm_adapter.blocks.0.cross_attn.q_proj.weight": [1]},
+    "krea2": {"txtfusion.projector.weight": [1], "first.weight": [1], "blocks.0.attn.wq.weight": [1]},
+}
+
+
+def lora_files(lab, profile, monkeypatch):
+    folder = lab.manager.storage.folder("models")
+    kind = "checkpoints" if profile == "illustrious" else "diffusion_models"
+    model = FILES[kind]
+    write_model(folder / engines.MODEL_FOLDERS[kind] / model,
+                {**MARKERS[profile.removesuffix("_turbo")], "layer.weight": [6, 5]})
+    root = folder / "LoRA"
+    (root / "set").mkdir(parents=True)
+    write_model(root / STYLE, PAIRS)
+    write_model(root / LIGHT, {"layer.lora_A.weight": [3, 5], "layer.lora_B.weight": [6, 3]})
+    monkeypatch.setitem(NODE_TYPES, "LoraLoader", ({"model": "MODEL", "clip": "CLIP",
+                        "lora_name": [STYLE, LIGHT.replace("/", "\\")], "strength_model": "FLOAT",
+                        "strength_clip": "FLOAT"}, ["MODEL", "CLIP"]))
+    return root, {"profile": profile, "model": model, "names": [STYLE, LIGHT]}
+
+
+@pytest.mark.parametrize("profile", [*MARKERS, "krea2_turbo"])
+def test_adapter_chain(lab, profile, monkeypatch):
+    root, selection = lora_files(lab, profile, monkeypatch)
+    assert len(lab.client.get(URL).json()["loras"]["files"]) == 2
+    checks = lab.client.post(LORA_URL, json=selection)
+    assert [r["status"] for r in checks.json()] == ["match", "match"]
+    assert "private fixture" not in checks.text and not lab.events
+    body = {**payload(profile), "loras": ADAPTERS, "gallery": {}}
+    result = finish(lab, submit(lab, body, STUDIO))
+    assert result["status"] == "completed", result
+    graph = lab.body["prompt"]
+    assert graph["20"]["inputs"] == {"model": ["1", 0], "clip": ["2", 0], "lora_name": STYLE,
+                                     "strength_model": .45, "strength_clip": .45}
+    assert graph["21"]["inputs"] == {"model": ["20", 0], "clip": ["20", 1],
+                                     "lora_name": LIGHT.replace("/", "\\"),
+                                     "strength_model": 1.15, "strength_clip": 1.15}
+    assert graph["7"]["inputs"]["model"] == ["21", 0]
+    assert graph["4"]["inputs"] == {"text": TEXT, "clip": ["21", 1]}
+    if graph["5"]["class_type"] == "CLIPTextEncode":
+        assert graph["5"]["inputs"]["clip"] == ["21", 1]
+    assert "style.safetensors" not in json.dumps(result)
+    assert result["report"]["parameters"]["lora_count"] == 2
+    base_bytes = sum((root.parent / engines.MODEL_FOLDERS[comfy.SLOTS[slot][0]] / name).stat().st_size
+                     for slot, name in body["binding"]["components"].items())
+    assert result["metrics"]["estimated_mib"] == 512 + 32 + (base_bytes + 1048575) // 1048576 + 1
+    recipe = lab.client.get(GALLERY + "/" + result["id"]).json()["recipe"]
+    assert recipe["loras"] == [dict(a, confirmed=False) for a in ADAPTERS]
+    # The catalog has changed since the user checked it.
+    write_model(root / LIGHT, {"layer.lora_A.weight": [3, 8], "layer.lora_B.weight": [6, 3]})
+    rejected = finish(lab, submit(lab, body))
+    assert rejected["status"] == "failed" and "слоёв" in rejected["error"] and len(lab.graphs) == 1
+
+
+def test_lora_in_both_face_passes(lab, monkeypatch):
+    lora_files(lab, "illustrious", monkeypatch)
+    body = {**detail_request(lab, monkeypatch), "loras": ADAPTERS}
+    monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=Crop(x=50, y=50, side=80)))
+    lab.action = "auto"
+    result = finish(lab, submit(lab, body))
+    assert result["status"] == "completed", result
+    assert len(lab.graphs) == 2
+    for request in lab.graphs:
+        graph = request["prompt"]
+        assert graph["13"]["inputs"]["model"] == ["21", 0]
+        assert graph["7"]["inputs"]["model"] == ["13", 0]
+
+
+def test_lora_unknown_requires_confirmation_and_mismatch_cannot_be_overridden(lab, monkeypatch):
+    root, selection = lora_files(lab, "moss", monkeypatch)
+    unknown = {"other.lora_A.weight": [4, 5], "other.lora_B.weight": [6, 4]}
+    write_model(root / STYLE, unknown)
+    assert lab.client.post(LORA_URL, json=selection).json()[0]["status"] == "unknown"
+    body = {**payload("moss"), "loras": [dict(ADAPTERS[0])]}
+    assert finish(lab, submit(lab, body))["status"] == "failed" and not lab.graphs
+    body["loras"][0]["confirmed"] = True
+    assert finish(lab, submit(lab, body))["status"] == "completed"
+    write_model(root / STYLE, unknown, ss_base_model_version="sdxl_base_v1-0")
+    assert finish(lab, submit(lab, body))["status"] == "failed" and len(lab.graphs) == 1
+    write_model(root / STYLE, unknown, **{"modelspec.architecture": "moss-image/lora"})
+    assert lab.client.post(LORA_URL, json=selection).json()[0]["status"] == "match"
+    for shapes in ({"other": [1]}, {"other.lora_up.weight": [2, 3]}, {**PAIRS, "layer.lora_up.weight": [6, 3]}):
+        write_model(root / STYLE, shapes)
+        assert lab.client.post(LORA_URL, json=selection).json()[0]["status"] == "error"
+    (root / STYLE).write_bytes(b"partial")
+    assert lab.client.post(LORA_URL, json=selection).json()[0]["status"] == "error"
+    (root / STYLE).unlink()
+    assert lab.client.post(LORA_URL, json=selection).json()[0]["status"] == "error"
+
+
+def test_reject_unsafe_loras(lab):
+    item = ADAPTERS[0]
+    invalid = [[dict(item, name=name)] for name in ("../x.safetensors", "file.pt", "x:foo.safetensors",
+                                                    "/file.safetensors", "NUL.safetensors")]
+    invalid += [[dict(item, strength=n)] for n in (False, 0, -1, 2.01, "1")]
+    invalid += [[item, dict(item, name=STYLE.upper())], [dict(item, name=f"{i}.safetensors") for i in range(5)]]
+    for adapters in invalid:
+        assert lab.client.post(URL, json={**payload(), "loras": adapters}).status_code == 422
+    assert not lab.graphs

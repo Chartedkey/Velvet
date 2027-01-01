@@ -46,7 +46,7 @@ def unique(pairs):
     return result
 
 
-def read_header(folder, name, size):
+def read_header(folder, name, size, *, metadata=None):
     if relative_path(name) != name or not name.lower().endswith(".safetensors"):
         raise ValueError
     path = folder / name
@@ -60,7 +60,11 @@ def read_header(folder, name, size):
     if len(data) != length or not data.startswith(b"{"):
         raise ValueError
     header = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
-    header.pop("__metadata__", None)
+    if not isinstance(header, dict):
+        raise ValueError
+    info = header.pop("__metadata__", {})
+    if metadata is not None and isinstance(info, dict):
+        metadata.update(info)
     if not header or len(header) > 100000:
         raise ValueError
     spans, types = [], set()

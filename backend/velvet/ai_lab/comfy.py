@@ -8,13 +8,14 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from pydantic import StrictBool, model_validator
+from pydantic import Field, StrictBool, model_validator
 from websockets.asyncio.client import connect
 
 from ..engine_catalog import MAX_RESPONSE, comfy_catalog
 from ..engine_runtime import owns_listener
 from ..engines import ENDPOINTS, MODEL_FOLDERS, EngineError
 from . import detail, face, face_search, memory
+from .loras import Stack, verify as verify_loras
 from .detail import Detail
 from .config import StrictModel
 from .diagnostics import execution_error
@@ -34,6 +35,7 @@ DEADLINE = 900
 
 class ImageTest(StrictModel):
     gallery: Options | None = None
+    loras: Stack = Field(default_factory=list)
     binding: Binding
     params: dict[str, object]
     allow_ram: StrictBool = False
@@ -188,7 +190,8 @@ class ImageRun:
             sample = await self.rm.sample(self.job["metrics"])
             validate_sample(sample)
             self.target = allocation_target(sample["gpu"]["free"])
-            if not self.body.reference and not self.body.bf16 and not self.body.cpu_encoder and not self.body.tiled_vae:
+            if not (self.body.loras or self.body.reference or self.body.bf16
+                    or self.body.cpu_encoder or self.body.tiled_vae):
                 self.profile = await asyncio.to_thread(image_key, manager.storage, sample["gpu"], self.body.binding, size)
                 learned = await asyncio.to_thread(memory.profiles, manager.storage, self.profile)
                 if learned in (2048, 2560):
@@ -437,6 +440,7 @@ class ImageRun:
             size = patch.size
         reference = await asyncio.to_thread(normalize, body.reference, size) if body.reference else None
         extra = {}
+        lora_bytes = await asyncio.to_thread(verify_loras, self.manager.storage, body.binding, body.loras)
         if self.face_mode:
             job["phase"] = "face_check"
             await asyncio.to_thread(face.sources, self.manager.storage)
@@ -457,6 +461,10 @@ class ImageRun:
             catalog = await asyncio.to_thread(comfy_catalog, self.manager.storage, True)
             sizes = verify_components(body.binding, catalog)
             needed, ram = budget({**sizes, **extra}, *size, body.allow_ram, self.target)
+            # Keep adapter memory outside the offload cap in both placement modes.
+            adapter_mib = (lora_bytes + MIB - 1) // MIB
+            needed += adapter_mib
+            ram += adapter_mib
             if self.face_mode and body.allow_ram:
                 # The adapter's attention tensors remain resident during sampling.
                 needed += (extra[adapter] + MIB - 1) // MIB

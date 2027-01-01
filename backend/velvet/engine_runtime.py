@@ -10,6 +10,7 @@ import psutil
 from pydantic import Field, StrictBool
 
 from . import engine_windows as windows
+from .ai_lab import loras
 from .ai_lab.face import extension
 from .ai_lab.guard import Protection
 from .ai_lab.reference import input_folder
@@ -170,8 +171,9 @@ class EngineManager(EngineSetup):
         if self.owned(kind):
             raise EngineError("Процесс уже запущен. Дождитесь готовности API.")
         argv, folder, env = launch_spec(self, kind, allow_ram, conserve, target)
-        with extension(self.storage) if face_mode and kind == "comfyui" else nullcontext([]) as args:
-            return self._spawn(kind, port, argv + args, folder, env, allow_ram, conserve, face_mode, target)
+        with (extension(self.storage) if face_mode and kind == "comfyui" else nullcontext([]) as args,
+              loras.paths(self.storage) if kind == "comfyui" else nullcontext([]) as extra):
+            return self._spawn(kind, port, argv + args + extra, folder, env, allow_ram, conserve, face_mode, target)
 
     def _spawn(self, kind, port, argv, folder, env, allow_ram, conserve, face_mode, target):
         try:

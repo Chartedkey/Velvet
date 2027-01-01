@@ -62,7 +62,7 @@ export interface Message {
   usage?: { prompt?: number|null; estimated: number; context: number; history: number; memories: number;
     peak_ram?: number; peak_vram?: number };
   id: string; role: 'assistant' | 'user'; content: string; created_at: string;
-  source?: string; media_id?: string; provider?: string; photo_id?: string; photo_deleted?: boolean; limited?: boolean;
+  source?: string; media_id?: string; provider?: string; photo_id?: string; generated?:boolean; first_pass?:boolean; discuss?:string; photo_deleted?: boolean; limited?: boolean;
 }
 
 export const categories = ['Факты', 'События', 'Предпочтения', 'Отношения', 'Резюме'] as const;
@@ -77,10 +77,12 @@ export interface Memory extends MemoryInput {
   id: string; status: string; created_at: string;
 }
 
-export type ChatConfig = { model:string; vision?:string|null };
+export type ChatConfig = { model:string; vision?:string|null; pictures?:{
+  model:string; recipe?:boolean; helper?:string|null; portrait?:string|null; crop?:import('./faceCrop').Crop|null;
+} };
 
 export interface Job {
-  local?:boolean; stage?:string;
+  local?:boolean; stage?:string; steps?:number[];
   id: string; kind: 'chat' | 'image'; status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
   text: string; result: string | null; error: { code: string; message: string } | null;
 }

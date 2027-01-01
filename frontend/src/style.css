@@ -271,3 +271,9 @@ input[type=range] { width: 100%; }
 .chat-history meter::-webkit-meter-bar { background:#43334f; border:0; }
 .chat-history meter::-webkit-meter-optimum-value { background:var(--accent); }
 .chat-history meter::-moz-meter-bar { background:var(--accent); }
+
+.picture-settings { border:1px solid #51375e; border-radius:12px; padding:12px; min-width:0; }
+.picture-settings summary { cursor:pointer; color:var(--accent); }
+.picture-settings .form-section { margin-top:12px; }
+.picture-mode { flex-wrap:wrap; gap:8px; font-size:.84rem; }
+.picture-mode strong { flex:1 1 155px; color:#e4c2fa; }

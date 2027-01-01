@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from . import recall
+from .chat_photos import RequestedPhoto
 from .ai_lab.appearance import PhotoDraft
 from .ai_lab.assistant import Draft
 from .ai_lab.comparison import Comparison
@@ -15,7 +16,7 @@ from .ai_lab.persona_assistant import PersonaDraft
 from .ai_lab.resource import ResourceManager
 from .ai_lab.reactions import Session
 from .engines import EngineError
-from .db import get, put, records
+from .db import active_id, get, put, records
 from .providers import PROFILES, MockProvider
 from .support import record
 
@@ -187,6 +188,16 @@ class Jobs:
 
     async def local_reply(self, key, params, chat):
         try:
+            if isinstance(chat, RequestedPhoto):
+                output = await chat.run(self.resources, self.resources.engines.storage)
+                if chat.cancel.is_set():
+                    self.update(key, status="cancelled")
+                    return
+                photo, result = output
+                result.update(role="assistant", provider="ollama", source=params["source"],
+                              supersedes=params.get("supersedes"))
+                self.finish(key, "messages", result, photo=photo, owner=chat.owner)
+                return
             runtime = dict(id=key, created=time.monotonic(), kind="chat", metrics={})
             await self.resources.execute(runtime, chat, chat.cancel)
             if chat.cancel.is_set() and chat.stage != "review":
@@ -204,7 +215,10 @@ class Jobs:
             if chat.cancel.is_set() and self.resources.state != "blocked":
                 self.update(key, status="cancelled")
                 return
-            message = str(error) if isinstance(error, EngineError) else "Проверьте локальную модель Ollama и повторите запрос."
+            fallback = "Проверьте локальную модель Ollama и повторите запрос."
+            if chat.stage == "photo_render":
+                fallback = "Проверьте ComfyUI, модель Студии и место на диске."
+            message = str(error) if isinstance(error, EngineError) else fallback
             self.update(key, status="failed", error={"code": "local_chat", "message": message})
 
     async def run(self, job):
@@ -249,11 +263,16 @@ class Jobs:
         finally:
             self.dialogues.pop(job_id, None)
 
-    def finish(self, job_id, collection, result, chat=None):
+    def finish(self, job_id, collection, result, chat=None, *, photo=None, owner=None):
         with self.engine.begin() as connection:
             current = get(connection, "jobs", job_id)
             if not current or current["status"] != "running":
                 return
+            if photo:
+                if active_id(connection) != owner:
+                    raise EngineError("Персонаж изменился. Откройте исходный чат.")
+                result["photo_id"] = identifier()
+                put(connection, "media", {"id": result["photo_id"], "kind": "chat_photo", "data": photo})
             result = put(connection, collection, {**result, "id": identifier(), "created_at": stamp()})
             if chat and chat.episode:
                 recall.store(connection, chat.episode, chat.drafts, records(connection, "memories"), identifier, stamp)
@@ -279,6 +298,11 @@ class Jobs:
             chat = self.dialogues.get(job_id)
             if chat and job["status"] in ACTIVE:
                 public["stage"] = "stopping" if chat.cancel.is_set() else chat.stage
+                if isinstance(chat, RequestedPhoto) and public["stage"] == "photo_render":
+                    if chat.step.get("original"):
+                        public["stage"] = "photo_face"
+                    if chat.step.get("steps"):
+                        public["steps"] = chat.step["steps"]
                 if chat.stage in ("reply", "review"):
                     public["text"] = chat.step.get("text", "")
             if public != previous:

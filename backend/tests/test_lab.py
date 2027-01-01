@@ -24,6 +24,10 @@ LAB = "/api/v1/lab"
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
+    yield from make_lab(tmp_path, monkeypatch)
+
+
+def make_lab(tmp_path, monkeypatch):
     s = SimpleNamespace(loaded=False, streams=0, requests=[], ready=Event(), resume=Event(),
                         error=None, cloud=False, external=False, stuck=False, generating=0,
                         gpu={"source": "nvml", "total": 12288, "free": 11000}, ram=26000)
@@ -55,12 +59,19 @@ def lab(tmp_path, monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             s.requests.append((self.path, body))
+            if getattr(s, "reject", (None,))[0] == self.path:
+                return self.send({"error": s.reject[1]}, 400)
+            if self.path == "/api/chat" and getattr(s, "strict_roles", False):
+                if any(m["role"] == "system" for m in body["messages"][1:]):
+                    return self.send({"error": "system message must be first"}, 400)
             if self.path == "/api/show":
                 return self.send(getattr(s, "show", {"capabilities": ["completion", "thinking"]}))
             if self.path == "/api/generate":
                 if s.error == "delayed" and body["keep_alive"]:
                     s.ready.set()
                     s.resume.wait(8)
+                if body["keep_alive"] and hasattr(s, "next_digest"):
+                    s.placement = {"digest": s.next_digest, "name": body["model"]}
                 s.loaded = bool(body["keep_alive"]) or s.stuck
                 return self.send({"done": True})
             assert self.path == "/api/chat"

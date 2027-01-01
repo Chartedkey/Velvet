@@ -6,7 +6,7 @@ from pydantic import Field, StrictBool
 
 from ..engines import EngineError
 from .config import StrictModel
-from .ollama import Options, TextRequest, Turn
+from .ollama import Options, StructuredRequest, Turn
 from .reference import LIMIT, Crop, Reference, normalize
 
 SYSTEM = (
@@ -20,7 +20,7 @@ SYSTEM = (
 )
 
 
-class PhotoDraft(TextRequest):
+class PhotoDraft(StructuredRequest):
     image: str = Field(repr=False, exclude=True)
 
     def payload(self, keep_alive):
@@ -44,7 +44,7 @@ class PhotoDraft(TextRequest):
             if len(text) > 800 or any(ord(char) < 32 and char not in "\n\r\t" for char in text):
                 raise ValueError
             text.encode("utf-8")
-            return text
+            job["appearance"] = text
         except (ValueError, RecursionError) as error:
             raise EngineError("Не удалось получить краткое описание. Повторите или выберите другую модель.") from error
 

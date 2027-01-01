@@ -42,8 +42,9 @@ export interface Catalog {
 
 export interface Directory { active_id: string | null; items: { id: string; name: string }[] }
 
-export function PersonaDirectory({ directory, active, onChange, pending, disabled }: {
+export function PersonaDirectory({ directory, active, onChange, pending, disabled, assist }: {
   directory: Directory;
+  assist?: (name: string) => void;
   active: string;
   onChange: (path: string, body?: unknown) => void;
   pending: boolean;
@@ -74,7 +75,11 @@ export function PersonaDirectory({ directory, active, onChange, pending, disable
       onChange('/personas', { name, greeting: 'Привет! О чём поговорим?' });
     }}>
       <label>Имя нового персонажа<input required maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
-      <button className="button primary" disabled={pending || disabled}>Создать</button>
+      <div className="actions">
+        <button className="button primary" disabled={pending || disabled}>Создать</button>
+        {assist && <button type="button" className="button subtle" disabled={pending || disabled}
+          onClick={() => assist(name.trim())}>Создать с помощником</button>}
+      </div>
     </form>}
     {disabled && <p className="muted fine">Сохраните изменения перед переключением, созданием или импортом.</p>}
   </section>;

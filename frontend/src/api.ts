@@ -22,6 +22,7 @@ export type Traits = Record<Trait, number>;
 export const neutral = Object.fromEntries(Object.keys(traitLabels).map(key => [key, 50])) as Traits;
 
 export interface Character {
+  description?: string; system_prompt?: string;
   persona_id?: string;
   portrait_reference_id?: string | null;
   avatar_reference_id?: string | null;

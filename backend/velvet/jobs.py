@@ -10,7 +10,8 @@ from .ai_lab.assistant import Draft
 from .ai_lab.comparison import Comparison
 from .ai_lab.comfy import ImageTest
 from .ai_lab.performance import Benchmark, image_report, measurement, reason
-from .ai_lab.ollama import MemoryLimit
+from .ai_lab.ollama import MemoryLimit, StructuredRequest
+from .ai_lab.persona_assistant import PersonaDraft
 from .ai_lab.resource import ResourceManager
 from .ai_lab.reactions import Session
 from .engines import EngineError
@@ -68,7 +69,8 @@ class Jobs:
             if key not in self.cancels and len(self.tests) >= 12:
                 self.forget_test(key)
         key = uuid4().hex
-        kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", Benchmark: "benchmark",
+        kinds = {ImageTest: "image", Draft: "prompt", PhotoDraft: "appearance", PersonaDraft: "persona",
+                 Benchmark: "benchmark",
                  Comparison: "comparison", Session: "reaction"}
         job = self.tests[key] = {
             "id": key, "kind": kinds.get(type(body), "text"),
@@ -114,7 +116,7 @@ class Jobs:
                        else f"Нет корректного ответа {engine}. Проверьте локальный API и модель.")
         finally:
             job["metrics"]["total_ms"] = round((time.monotonic() - job.get("started", job["created"])) * 1000)
-            if isinstance(body, (PhotoDraft, Draft)) and job["status"] != "completed":
+            if isinstance(body, StructuredRequest) and job["status"] != "completed":
                 for field in ("appearance", "draft", "proposal"):
                     job.pop(field, None)
             if isinstance(body, Session) and job["status"] != "completed":

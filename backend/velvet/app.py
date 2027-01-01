@@ -22,6 +22,7 @@ from . import dialogue, history, ollama_import, recall
 from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
+from .ai_lab.persona_assistant import PersonaRequest
 from .ai_lab.comparison import Comparison
 from .ai_lab.performance import Benchmark
 from .ai_lab.comfy import ImageTest
@@ -817,6 +818,15 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             fail("appearance", str(error), 409)
         except ValueError:
             fail("appearance", "Проверьте название локальной модели и выделенную область.", 422)
+
+    @app.post(prefix + "/lab/persona")
+    async def lab_persona(body: PersonaRequest):
+        try:
+            return {"id": app.state.jobs.submit_test(body.prepare())}
+        except EngineError as error:
+            fail("persona", str(error), 409)
+        except ValueError:
+            fail("persona", "Проверьте название локальной модели и текст анкеты.", 422)
 
     @app.post(prefix + "/lab/prompt")
     async def lab_prompt(body: PromptRequest):

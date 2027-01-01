@@ -8,7 +8,7 @@ from pydantic import Field, StrictBool, StringConstraints
 from ..engines import EngineError
 from .config import StrictModel
 from .image_graphs import library
-from .ollama import Options, TextRequest, Turn
+from .ollama import Options, StructuredRequest, Turn
 from .projects import DETAILS, Art, Exchange, Mode, Plan, Suggestion
 from .registry import Identifier
 
@@ -42,7 +42,7 @@ def emphasize(text, phrases):
     return text
 
 
-class Draft(TextRequest):
+class Draft(StructuredRequest):
     negative: bool
     discuss: bool = False
     weights: bool = False

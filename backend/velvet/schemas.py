@@ -26,6 +26,8 @@ class Traits(Input):
 
 
 class Character(Input):
+    description: str | None = Field(default=None, max_length=4000)
+    system_prompt: str | None = Field(default=None, max_length=4000)
     name: Short
     age: int = Field(ge=18, le=120)
     style: str = Field(default="", max_length=4000)

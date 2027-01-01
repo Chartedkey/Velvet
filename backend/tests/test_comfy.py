@@ -100,7 +100,7 @@ def lab(tmp_path, monkeypatch):
                             sizes.append(ref.size)
                     assert ((224, 224) if s.manager.comfy_face else (256, 256)) in sizes
                     if len(refs) == 2:
-                        assert (512, 512) in sizes
+                        assert (getattr(s, "patch", 512),) * 2 in sizes
                     inputs, outputs = {"image": [p.name for p in refs]}, ["IMAGE", "MASK"]
                 else:
                     inputs, outputs = NODE_TYPES[kind]
@@ -133,7 +133,7 @@ def lab(tmp_path, monkeypatch):
             if path == "/view":
                 s.events.append("view")
                 if "15" in s.body["prompt"]:
-                    return self.send(detail.encode(Image.new("RGB", (512, 512), "red")))
+                    return self.send(detail.encode(Image.new("RGB", (getattr(s, "patch", 512),) * 2, "red")))
                 return self.send(png.getvalue())
             self.send({}, 404)
 

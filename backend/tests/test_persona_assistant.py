@@ -123,7 +123,7 @@ def test_approved_draft_reaches_live_chat_without_discussion(lab):
     lab.reply = "Пойдём к маяку?"
     done(lab, send(lab))
     request = [data for path, data in lab.requests if path == "/api/chat"][-1]
-    assert request["messages"][0]["content"] == details["system_prompt"]
-    assert all(value in request["messages"][1]["content"] for value in ("Мира", "Говори образно", "humor=65"))
+    assert request["messages"][0]["content"].startswith(details["system_prompt"] + "\n\n")
+    assert all(value in request["messages"][0]["content"] for value in ("Мира", "Говори образно", "humor=65"))
     assert "Скрытый набросок" not in str(request)
     assert state(lab)["messages"][-1]["content"] == lab.reply

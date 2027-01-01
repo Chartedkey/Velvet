@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass, field
 
 import httpx
+from pydantic import Field, StrictBool, model_validator
 
 from . import recall
 from .history import recent_pairs
@@ -12,37 +13,54 @@ from .ai_lab.model_notes import TextKey
 from .ai_lab.ollama import Options, TextRequest, Turn
 from .ai_lab.reactions import INSTRUCTIONS, PhotoTurn
 from .ai_lab.registry import Identifier
+from .ai_lab.reference import Crop
 from .db import active_id, get, records
 from .engines import EngineError
+
+
+class PictureSettings(StrictModel):
+    model: Identifier
+    helper: TextKey | None = None
+    recipe: StrictBool = False
+    portrait: str | None = Field(default=None, min_length=1, max_length=128)
+    crop: Crop | None = None
+
+    @model_validator(mode="after")
+    def check(self):
+        if bool(self.portrait) != bool(self.crop):
+            raise ValueError
+        return self
 
 
 class ChatSettings(StrictModel):
     persona_id: Identifier
     model: TextKey | None = None
     vision: TextKey | None = None
+    pictures: PictureSettings | None = None
 
 
 def settings(connection):
     owner = active_id(connection)
     row = get(connection, "settings", "chat:" + owner) if owner else None
-    return {"model": row.get("model"), "vision": row.get("vision")} if row else None
+    if not row:
+        return None
+    result = {"model": row["model"], "vision": row.get("vision")}
+    if row.get("pictures"):
+        result["pictures"] = row["pictures"]
+    return result
 
 
 def user_turn(message, description):
     content = message["content"]
     if description:
-        content += "\n[Описание приложенного снимка]\n" + description
+        label = "Описание твоего снимка из чата" if message.get("discuss") else "Описание приложенного снимка"
+        content += f"\n[{label}]\n" + description
     return Turn(role="user", content=content)
 
 
 class CharacterReply(TextRequest):
-    instruction: str
-
-    def payload(self, keep_alive):
-        body = super().payload(keep_alive)
-        if self.instruction:
-            body["messages"].insert(0, {"role": "system", "content": self.instruction})
-        return body
+    # Allow the original instruction plus Velvet's profile in a single system turn.
+    system: str = Field(max_length=8194)
 
 
 def system_text(persona):
@@ -90,7 +108,8 @@ class Dialogue:
     def answer(self):
         newest = user_turn(self.source, self.description)
         # Character allowance is a heuristic. Never truncate the current request or persona instruction.
-        budget = (self.options.num_ctx - self.options.num_predict) * 2 - len(self.instruction)
+        prefix = self.instruction + "\n\n" if self.instruction else ""
+        budget = (self.options.num_ctx - self.options.num_predict) * 2 - len(prefix)
         system = self.system
         if len(system) > 4096:
             raise EngineError("Сократите описание персонажа. Для сведений профиля доступно 4096 символов.")
@@ -106,7 +125,10 @@ class Dialogue:
                 count += 1
         turns = [newest]
         for question, reply in reversed(self.history):
-            pair = [user_turn(question, reply.get("description")), Turn(role="assistant", content=reply["content"])]
+            content = reply["content"]
+            if reply.get("scene_prompt"):
+                content += "\n[Замысел вымышленного фото, детали не проверены] " + reply["scene_prompt"]
+            pair = [user_turn(question, reply.get("description")), Turn(role="assistant", content=content)]
             cost = sum(len(t.content) for t in pair) + 32
             if cost > remaining or len(turns) >= 101:
                 break
@@ -114,7 +136,7 @@ class Dialogue:
             remaining -= cost
         self.usage = {**self.usage, "context": self.options.num_ctx, "history": len(turns) - 1, "memories": count,
                       "estimated": self.options.num_ctx - self.options.num_predict - remaining // 2}
-        return CharacterReply(model=self.model, instruction=self.instruction, system=system,
+        return CharacterReply(model=self.model, system=prefix + system,
                               options=self.options, messages=turns, auto_continue=True)
 
     def peaks(self, metrics):

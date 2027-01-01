@@ -32,6 +32,7 @@ def page(connection, before=None, after=None, limit=PAGE):
         items.reverse()
     for item in items:
         item.pop("description", None)
+        item.pop("scene_prompt", None)
         item.pop("reviewable", None)
     return {"messages": items, "older": bool(after) or more, "newer": bool(before) or bool(after and more)}
 
@@ -50,6 +51,7 @@ def recent_pairs(connection, before, limit, *, pending=False):
           AND json_extract(q.data,'$._persona') IS ?
           AND json_extract(q.data,'$.role')='user'
           AND json_extract(q.data,'$.photo_deleted') IS NOT 1
+          AND json_extract(m.data,'$.photo_deleted') IS NOT 1
         ORDER BY m.id DESC LIMIT ?
     """, (owner, owner, before, owner, limit))
     return [(json.loads(q), json.loads(r)) for q, r in rows][::-1]
@@ -86,3 +88,20 @@ def gallery(connection):
         AND json_extract(data,'$.kind') IS NOT 'chat_photo' ORDER BY id
     """, (active_id(connection),))
     return [json.loads(row) for row in rows.scalars()]
+
+def last_scene(connection, before):
+    owner = active_id(connection)
+    row = connection.exec_driver_sql(f"""
+        SELECT m.data FROM messages m WHERE {_VISIBLE} AND m.id < ?
+        AND json_extract(m.data,'$.scene_prompt') IS NOT NULL
+        ORDER BY m.id DESC LIMIT 1
+    """, (owner, owner, before)).scalar()
+    return json.loads(row) if row else None
+
+
+def discussions(connection, message_id):
+    rows = connection.exec_driver_sql("""
+        SELECT data FROM messages WHERE json_extract(data,'$._persona') IS ?
+        AND json_extract(data,'$.discuss') = ?
+    """, (active_id(connection), message_id)).scalars()
+    return [json.loads(row) for row in rows]

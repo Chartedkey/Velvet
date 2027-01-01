@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.staticfiles import StaticFiles
 
-from . import dialogue, history, ollama_import, recall
+from . import chat_photos, dialogue, history, ollama_import, recall
 from .ai_lab import gallery, image_graphs, model_inspector, model_notes, projects, prompts, reactions
 from .ai_lab.appearance import AppearanceRequest
 from .ai_lab.assistant import PromptRequest
@@ -492,7 +492,15 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             persona = require_persona(connection)
             options, _ = persona_settings(persona)
             try:
-                prepared = dialogue.prepare(connection, persona, options, source, config, photo)
+                if source.get("picture"):
+                    prepared = chat_photos.prepare(jobs.resources.engines.storage, connection, persona, source, config)
+                else:
+                    if source.get("discuss"):
+                        target = required(connection, "messages", source["discuss"])
+                        if not target.get("generated") or not target.get("photo_id"):
+                            fail("photo", "Снимок персонажа недоступен.", 409)
+                        photo = required(connection, "media", target["photo_id"])["data"]
+                    prepared = dialogue.prepare(connection, persona, options, source, config, photo)
             except EngineError as error:
                 fail("chat", str(error), 409)
             params = {"local": True, "source": source["id"], "supersedes": supersedes}
@@ -532,6 +540,24 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             item = {"id": identifier(), "content": body.content, "role": "user", "created_at": stamp()}
             if config:
                 item["provider"] = "ollama"
+            if (body.discuss or body.picture) and not config:
+                fail("photo", "Включите локальную модель в «Модели чата».", 409)
+            if body.discuss:
+                item["discuss"] = body.discuss
+            elif config and not photo:
+                intent = chat_photos.intent(body.content, body.picture)
+                if intent == "edit":
+                    previous = history.last_scene(connection, item["id"])
+                    if previous:
+                        item["base_photo"] = previous["id"]
+                    else:
+                        intent = "ask"
+                if intent in ("ask", "describe"):
+                    return {"intent": intent}
+                if intent in ("new", "edit"):
+                    if not config.get("pictures"):
+                        return {"intent": "configure"}
+                    item["picture"] = intent
             if photo:
                 item["photo_id"] = identifier()
                 put(connection, "media", {"id": item["photo_id"], "kind": "chat_photo", "data": photo})
@@ -555,11 +581,13 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             if not msg.get("photo_id"):
                 fail("photo", "Фото не найдено.", 404)
             remove(connection, "media", msg.pop("photo_id"))
+            msg.pop("scene_prompt", None)
             put(connection, "messages", {**msg, "photo_deleted": True})
-            for reply in history.replies(connection, message_id):
-                if reply.get("source") == message_id and "description" in reply:
-                    reply.pop("description")
-                    put(connection, "messages", reply)
+            for source in [msg, *history.discussions(connection, message_id)]:
+                for reply in history.replies(connection, source["id"]):
+                    if "description" in reply:
+                        reply.pop("description")
+                        put(connection, "messages", reply)
         return {"deleted": True}
 
     @app.post(prefix + "/messages/{message_id}/retry")
@@ -568,7 +596,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             message = required(connection, "messages", message_id)
             source = required(connection, "messages", message["source"]) if message.get("source") else message
             config = dialogue.settings(connection)
-            if source["role"] != "user" or source.get("photo_deleted"):
+            if source["role"] != "user" or source.get("photo_deleted") or message.get("photo_deleted"):
                 fail("retry", "Для этого сообщения нет исходного запроса.")
             if config or source.get("provider") == "ollama":
                 ensure_idle(connection)

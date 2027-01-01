@@ -75,7 +75,7 @@ def number(data, key):
     return value if type(value) is int and 0 <= value < 2**60 else None
 
 
-def parse(raw):
+def parse(raw, *, path="", status=None):
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError
@@ -83,9 +83,25 @@ def parse(raw):
         error = str(data["error"]).lower()
         if any(x in error for x in ("out of memory", "requires more", "allocate", "cuda malloc", "oom")):
             raise MemoryLimit("Не хватает памяти. Уменьшите контекст или освободите память.")
+        # Do not echo server text, which can include prompts, paths or model internals.
+        step = {"/api/generate": "загрузка модели", "/api/chat": "ответ модели",
+                "/api/show": "проверка модели", "/api/ps": "проверка памяти"}.get(path, "запрос")
+        label = f"Ollama · {step}" + (f" · HTTP {status}" if status and status >= 400 else "")
         if "think" in error:
-            raise EngineError("Модель не поддерживает выбранный режим размышления. Выберите «Авто».")
-        raise EngineError("Ollama отклонила запрос. Проверьте модель и параметры.")
+            hint = "Модель не поддерживает выбранный режим размышления. Проверьте его в текстовом тесте."
+        elif any(x in error for x in ("template", "alternate", "system role", "system message", "message role")):
+            hint = "Шаблон чата не принял формат сообщений. Проверьте сборку модели в «Тестирование ИИ → Текст»."
+        elif "context" in error or "too many tokens" in error:
+            hint = "Превышен допустимый контекст. Сократите сообщение или проверьте длину контекста в профиле."
+        elif "not found" in error or "no such file" in error:
+            hint = "Не найдены модель или её файлы. Обновите список Ollama и проверьте папку Models/LLM."
+        elif "architecture" in error or "gguf" in error or "model format" in error:
+            hint = "Проверьте совместимость сборки модели с установленной версией Ollama."
+        elif "runner" in error or "loading model" in error or "load model" in error:
+            hint = "Сбой запуска или работы модели. Проверьте её коротким запросом в «Тестирование ИИ → Текст»."
+        else:
+            hint = "Запрос отклонён. Проверьте модель и параметры в «Тестирование ИИ → Текст»."
+        raise EngineError(f"{label}. {hint}")
     return data
 
 
@@ -104,7 +120,7 @@ async def call(api, path, body=None):
             buf.extend(part)
             if len(buf) > MAX_RESPONSE:
                 raise ValueError
-        data = parse(buf)
+        data = parse(buf, path=path, status=response.status_code)
         response.raise_for_status()
         return data
 
@@ -130,12 +146,12 @@ async def chat(api, body, job, start):
                 line, _, buf = buf.partition(b"\n")
                 if not line.strip():
                     continue
-                data = parse(line)
+                data = parse(line, path="/api/chat", status=response.status_code)
                 response.raise_for_status()
                 if chunk(data, job, metrics, start, body["options"]["num_predict"]):
                     return
         if buf.strip():
-            data = parse(buf)
+            data = parse(buf, path="/api/chat", status=response.status_code)
             response.raise_for_status()
             if chunk(data, job, metrics, start, body["options"]["num_predict"]):
                 return

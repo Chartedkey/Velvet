@@ -48,11 +48,15 @@ class Message(Input):
     content: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
     persona_id: str | None = Field(default=None, max_length=128)
     model: str | None = Field(default=None, max_length=256)
+    picture: Literal["new", "text"] | None = None
+    discuss: str | None = Field(default=None, max_length=128)
     photo: str | None = Field(default=None, min_length=4, max_length=11184812, repr=False)
     consent: StrictBool = False
 
     @model_validator(mode="after")
     def valid(self):
+        if sum(bool(x) for x in (self.picture, self.discuss, self.photo)) > 1:
+            raise ValueError
         if not (self.content or self.photo) or self.photo and not self.consent:
             raise ValueError
         return self

@@ -57,8 +57,9 @@ def test_live_text_memory_retry_and_stream(lab):
     first, = chats(lab)
     assert first["options"]["temperature"] == .4 and first["options"]["num_ctx"] == 4096
     assert first["think"] is False
-    assert first["messages"][0] == {"role": "system", "content": "Обсуждай книги"}
-    assert all(value in first["messages"][1]["content"] for value in ("Мира", "Тихо", "Люблю джаз"))
+    assert [row["role"] for row in first["messages"]] == ["system", "user"]
+    assert first["messages"][0]["content"].startswith("Обсуждай книги\n\n")
+    assert all(value in first["messages"][0]["content"] for value in ("Мира", "Тихо", "Люблю джаз"))
     assert first["messages"][-1] == {"role": "user", "content": "Пойдём гулять?"}
     last = state(lab)["messages"][-1]
     assert last["provider"] == "ollama" and last["content"] == "Hi мир"
@@ -66,9 +67,9 @@ def test_live_text_memory_retry_and_stream(lab):
     retry = lab.client.post(MESSAGES + "/" + last["id"] + "/retry").json()
     done(lab, API + "/jobs/" + retry["id"])
     assert len(state(lab)["messages"]) == 3
-    assert len(chats(lab)[1]["messages"]) == 3
+    assert len(chats(lab)[1]["messages"]) == 2
     done(lab, send(lab, "Какую?", "two"))
-    assert [t["content"] for t in chats(lab)[-1]["messages"][2:]] == ["Пойдём гулять?", "Возьмём книгу?", "Какую?"]
+    assert [t["content"] for t in chats(lab)[-1]["messages"][1:]] == ["Пойдём гулять?", "Возьмём книгу?", "Какую?"]
     assert lab.client.post(MESSAGES + "/" + last["id"] + "/retry").status_code == 409
 
 
@@ -204,3 +205,35 @@ def test_reopen_photo_dialogue_from_local_database(lab, tmp_path):
         assert reopened.delete(endpoint).is_success
     assert lab.client.get(endpoint).status_code == 404
     assert state(lab)["messages"][-2]["photo_deleted"]
+
+def test_switch_to_strict_template_keeps_history(lab):
+    enable(lab)
+    done(lab, send(lab, "Где встречаемся?"))
+    name = "hf.co/example/Qwen3.5-9B-GGUF:Q6_K"
+    lab.strict_roles = True
+    lab.tags = [{"name": name, "digest": "new-digest", "size": 6 * 2**30}]
+    lab.next_digest = "new-digest"
+    assert lab.client.put(SETTINGS, json={**lab.config, "model": name}).is_success
+    done(lab, send(lab, "Во сколько?", key="second", model=name))
+    turns = chats(lab)[-1]["messages"]
+    assert [t["role"] for t in turns] == ["system", "user", "assistant", "user"]
+    assert turns[0]["content"].startswith("Обсуждай книги\n\n") and "Мира" in turns[0]["content"]
+    assert turns[1]["content"] == "Где встречаемся?" and turns[-1]["content"] == "Во сколько?"
+    assert chats(lab)[-1]["model"] == name
+
+
+@pytest.mark.parametrize("stage, reason, hint", [
+    ("chat", "messages must alternate roles", "Шаблон чата"),
+    ("chat", "exceeds context length", "контекст"),
+    ("chat", "unclassified", "ответ модели"),
+    ("generate", "unsupported architecture", "совместимость"),
+    ("generate", "runner failed", "Сбой запуска"),
+])
+def test_private_errors(lab, stage, reason, hint):
+    enable(lab)
+    lab.reject = ("/api/" + stage, reason + " private-input")
+    result = test_lab.finish(lab, send(lab))
+    assert result["status"] == "failed"
+    message = result["error"]["message"]
+    assert hint in message and "HTTP 400" in message and "private-input" not in str(result)
+    assert ("загрузка модели" if stage == "generate" else "ответ модели") in message

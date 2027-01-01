@@ -216,7 +216,7 @@ class Jobs:
                 self.update(key, status="cancelled")
                 return
             fallback = "Проверьте локальную модель Ollama и повторите запрос."
-            if chat.stage == "photo_render":
+            if chat.stage in ("photo_render", "photo_face"):
                 fallback = "Проверьте ComfyUI, модель Студии и место на диске."
             message = str(error) if isinstance(error, EngineError) else fallback
             self.update(key, status="failed", error={"code": "local_chat", "message": message})

@@ -49,15 +49,19 @@ class Message(Input):
     persona_id: str | None = Field(default=None, max_length=128)
     model: str | None = Field(default=None, max_length=256)
     picture: Literal["new", "text"] | None = None
+    scene_from: str | None = Field(default=None, min_length=1, max_length=128)
+    compare_face: str | None = Field(default=None, min_length=1, max_length=128)
     discuss: str | None = Field(default=None, max_length=128)
     photo: str | None = Field(default=None, min_length=4, max_length=11184812, repr=False)
     consent: StrictBool = False
 
     @model_validator(mode="after")
     def valid(self):
-        if sum(bool(x) for x in (self.picture, self.discuss, self.photo)) > 1:
+        if sum(bool(x) for x in (self.picture, self.discuss, self.photo, self.scene_from, self.compare_face)) > 1:
             raise ValueError
-        if not (self.content or self.photo) or self.photo and not self.consent:
+        if self.compare_face and self.content:
+            raise ValueError
+        if not (self.content or self.photo or self.scene_from or self.compare_face) or self.photo and not self.consent:
             raise ValueError
         return self
 

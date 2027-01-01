@@ -132,8 +132,7 @@ def test_failed_prompt_stops_and_retry(lab, ollama):
     assert len(lab.graphs) == 1
 
 
-@pytest.mark.parametrize("found", [True, False])
-def test_portrait_pass(lab, ollama, monkeypatch, found):
+def setup_portrait(lab, ollama, monkeypatch, **options):
     enable(lab)
     ref = test_comfy.detail_request(lab, monkeypatch)["reference"]
     lab.patch = 768
@@ -143,7 +142,13 @@ def test_portrait_pass(lab, ollama, monkeypatch, found):
     profile = lab.client.get(path).json()["persona"]
     profile.update(reference_ids=[key], portrait_reference_id=key)
     assert lab.client.put(path + "?confirmed=true", json=profile).is_success
-    configure(lab, ollama, portrait=key, crop=ref["crop"])
+    configure(lab, ollama, portrait=key, crop=ref["crop"], **options)
+    return key
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_portrait_pass(lab, ollama, monkeypatch, found):
+    key = setup_portrait(lab, ollama, monkeypatch)
     if found:
         crop = test_comfy.Crop(x=50, y=50, side=80)
         monkeypatch.setattr(test_comfy.comfy.face_search, "locate", AsyncMock(return_value=crop))
@@ -179,3 +184,106 @@ def test_cancel_before_comfy(lab, ollama):
         ollama.resume.set()
     assert test_lab.finish(lab, url)["status"] == "cancelled"
     assert not lab.graphs and not state(lab)["messages"][-1].get("photo_id")
+
+
+@pytest.mark.parametrize("memory", [True, False])
+def test_scene_on_old_page(lab, ollama, memory):
+    from test_long_chat import fill
+
+    enable(lab, memory_config={"enabled": memory}, appearance_prompt="Веснушки")
+    configure(lab, ollama, features="auburn hair, freckles")
+    fill(lab, 90)
+    before = state(lab)["messages"][0]["id"]
+    page = lab.client.get(MESSAGES, params={"persona": lab.owner, "before": before}).json()["messages"]
+    selected = page[9]
+    url = send(lab, "В полный рост", scene_from=selected["id"])
+    done(lab, url)
+    assert send(lab, "В полный рост", scene_from=selected["id"]) == url
+    assert len(lab.graphs) == 1
+    assert lab.graphs[0]["prompt"]["4"]["inputs"]["text"].startswith("auburn hair, freckles, ")
+    payload = json.loads(chats(ollama)[0]["messages"][-1]["content"])
+    assert payload["request"] == "В полный рост" and payload["selected_reply"] == selected["content"]
+    assert bool(payload["recent"]) is memory and ("question" in payload) is memory
+    if memory:
+        assert payload["question"] == page[8]["content"]
+        assert payload["recent"] == [[page[i]["content"], page[i+1]["content"]] for i in (4, 6)]
+    assert "№000010" not in str(payload) and "№000089" not in str(payload)
+    result = state(lab)
+    assert result["messages"][-2]["scene_excerpt"] == selected["content"]
+    assert result["character"]["appearance"] == "Веснушки"
+    assert result["messages"][-1]["generated"] and not result["memories"]
+
+
+def test_scene_invalid_source_and_persona(lab, ollama):
+    enable(lab)
+    configure(lab, ollama)
+    greeting = state(lab)["messages"][0]["id"]
+    done(lab, send(lab, "", scene_from=greeting))
+    assert json.loads(chats(ollama)[0]["messages"][-1]["content"])["selected_reply"] == "Здравствуй"
+    before = state(lab)["messages"]
+    for row in before[-2:]:
+        assert post(lab, "", scene_from=row["id"]).status_code == 409
+    assert post(lab, "", scene_from=greeting, picture="new").status_code == 422
+    assert post(lab, "", scene_from=greeting, discuss=greeting).status_code == 422
+    assert post(lab, "", compare_face=before[-1]["id"]).status_code == 409
+    assert state(lab)["messages"] == before
+    enable(lab)
+    configure(lab, ollama)
+    assert post(lab, "", scene_from=greeting).status_code == 409
+    assert len(lab.graphs) == 1
+
+
+def test_scene_rejects_replaced_answer_and_oversized_text(lab, ollama):
+    enable(lab)
+    configure(lab, ollama)
+    ollama.reply = "Старая версия"
+    done(lab, send(lab, "Где ты?"))
+    old = state(lab)["messages"][-1]["id"]
+    ollama.reply = "Слишком длинная история " * 460
+    retry = lab.client.post(MESSAGES + "/" + old + "/retry").json()
+    done(lab, API + "/jobs/" + retry["id"])
+    assert post(lab, "", scene_from=old).status_code == 409
+    current = state(lab)["messages"][-1]
+    result = post(lab, "", scene_from=current["id"])
+    assert result.status_code == 409 and "слишком длинная" in result.json()["message"]
+    assert not lab.graphs
+
+
+@pytest.mark.parametrize("adapter", ["plus", "plus_face"])
+def test_compare_preserves_first_scene_and_controls(lab, ollama, monkeypatch, adapter):
+    key = setup_portrait(lab, ollama, monkeypatch, adapter=adapter, strength=70, denoise=35, features="green eyes")
+    crop = test_comfy.Crop(x=50, y=50, side=80)
+    detect = AsyncMock(return_value=crop)
+    monkeypatch.setattr(test_comfy.comfy.face_search, "locate", detect)
+    greeting = state(lab)["messages"][0]["id"]
+    done(lab, send(lab, "", scene_from=greeting))
+    first = state(lab)["messages"][-1]
+    assert first["comparison"]["portrait"] == key
+    assert "face_run" not in first and "params" not in first["comparison"]
+    done(lab, send(lab, "", "compare", compare_face=first["id"]))
+    second = state(lab)["messages"][-1]
+    assert len(lab.graphs) == 3 and len(chats(ollama)) == 1 and detect.await_count == 1
+    assert second["comparison"]["other"] == first["comparison"]["final"]
+    assert second["comparison"]["original"] == first["comparison"]["original"]
+    assert second["comparison"]["adapter"] != first["comparison"]["adapter"]
+    assert state(lab)["chat"]["pictures"]["adapter"] == adapter
+    variants = [row["prompt"] for row in lab.graphs[1:]]
+    assert {g["11"]["inputs"]["ipadapter_file"] for g in variants} == {
+        test_comfy.face.ADAPTER, test_comfy.face.PLUS_FACE}
+    for graph in variants:
+        assert graph["13"]["inputs"]["weight"] == .7 and graph["7"]["inputs"]["denoise"] == .35
+        assert graph["7"]["inputs"]["seed"] == 19 and graph["4"]["inputs"]["text"].startswith("green eyes, ")
+    frame = first["comparison"]["original"]
+    assert lab.client.delete(test_comfy.GALLERY + "/" + frame).is_success
+    failed = test_lab.finish(lab, send(lab, "", "missing", compare_face=first["id"]))
+    assert failed["status"] == "failed" and "первый проход" in failed["error"]["message"]
+    assert len(lab.graphs) == 3
+    assert lab.client.delete(MESSAGES + "/" + first["id"] + "/photo").is_success
+    assert post(lab, "", compare_face=first["id"]).status_code == 409
+    assert not next(m for m in state(lab)["messages"] if m["id"] == first["id"]).get("comparison")
+
+
+@pytest.mark.parametrize("bad", [{"adapter":"plus_face"}, {"strength":96}, {"denoise":100}, {"features":"a"*321}])
+def test_chat_face_settings_limits(lab, bad):
+    enable(lab)
+    assert lab.client.put(SETTINGS, json={**lab.config, "pictures": {"model":"studio", **bad}}).status_code == 422

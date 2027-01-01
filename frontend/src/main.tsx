@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChatHistory, type Direction } from './chatHistory';
 import { ChatSetup } from './chatSetup';
+import { SceneDialog, type SceneAction } from './chatScenes';
 import { readPhoto } from './faceDetail';
 import { createRoot } from 'react-dom/client';
 import {
@@ -8,7 +9,7 @@ import {
   Moon, PanelRight, Pin, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, UserRound, X,
 } from 'lucide-react';
 import { API, dateLabel, emptyImage, portrait, readDraft, request } from './api';
-import type { ImageParams, Job, Settings, State } from './api';
+import type { ImageParams, Job, Message, Settings, State } from './api';
 import { CharacterEditor } from './character';
 import { activeJob, EmptyCharacter, Gallery, MemoryView, Modal, SettingsView, Studio } from './views';
 import { LabView, MonitorPanel, StudioView, useLab } from './lab';
@@ -66,6 +67,8 @@ function App() {
   const streams = useRef(new Map<string, EventSource>());
   const refreshNumber = useRef(0);
   const [paging, setPaging] = useState(false);
+  const [sceneAction,setSceneAction] = useState<SceneAction>();
+  const [sceneError,setSceneError] = useState('');
   const [pictureMode,setPictureMode] = useState<''|'ask'|'new'>('');
   const [discuss,setDiscuss] = useState('');
   const [configurePhoto,setConfigurePhoto] = useState(false);
@@ -162,6 +165,7 @@ function App() {
     setDraft(activePersona ? readDraft('velvet-chat-draft-' + activePersona, legacy) : '');
     if (activePersona) localStorage.removeItem('velvet-chat-draft');
     setImage(emptyImage);
+    setSceneAction(undefined); setSceneError('');
     setChatSetup(false); setPictureMode(''); setDiscuss(''); setConfigurePhoto(false); setAttachment(''); setConsent(false); setPreview('');
   }, [activePersona]);
   const streamText = chatJob?.text;
@@ -223,6 +227,34 @@ function App() {
 
   const canSend = !sending && !reading && (attachment ? !!local && consent : !!draft.trim());
   const pictureBusy = !!local && (sending || reading || !!chatJob || !!attachment);
+  async function submitScene(action:SceneAction, notes:string) {
+    if(pictureBusy || !local) return;
+    setSending(true); setSceneError(''); setError(''); setNotice('');
+    try {
+      const result = await request<Job|{intent:'configure'}>('/messages','POST',{
+        request_id:action.requestId, persona_id:activePersona, model:local.model, content:notes,
+        ...(action.compare ? {compare_face:action.message.id} : {scene_from:action.message.id}),
+      });
+      if(draftOwner.current!==activePersona) return;
+      if('intent' in result) {
+        setSceneAction(action); setConfigurePhoto(true); setChatSetup(true);
+        return;
+      }
+      setSceneAction(undefined); setPictureMode(''); setDiscuss('');
+      watch(result);
+      await refresh().catch(showError);
+    } catch (issue) {
+      if(sceneAction) setSceneError((issue as Error).message);
+      else showError(issue);
+    } finally {setSending(false);}
+  }
+  function chooseScene(message:Message, mode:'direct'|'edit'|'compare') {
+    const action = {message,compare:mode==='compare',requestId:crypto.randomUUID()};
+    setSceneError('');
+    if(mode==='direct' && local?.pictures) {void submitScene(action,''); return;}
+    setSceneAction(action);
+    if(!local?.pictures && mode!=='compare') {setConfigurePhoto(true); setChatSetup(true);}
+  }
   function requestPicture(example?:string) {
     if(pictureBusy) return;
     if(example && !draft) changeDraft(example);
@@ -388,7 +420,9 @@ function App() {
               {message.role === 'assistant' && <img className="avatar" src={portrait(character)} alt="" />}
               <div className="message-body">
                 <div className="message-meta"><strong>{message.role === 'assistant' ? character.name : 'Вы'}</strong><time>{time(message.created_at)}</time></div>
-                <div className="bubble">{message.content}
+                <div className="bubble">
+                  {message.scene_excerpt && <blockquote className="scene-quote">{message.scene_excerpt}</blockquote>}
+                  {message.content}
                   {message.photo_id && <button className="message-image" onClick={()=>setPreview(message.id)}>
                     <img loading="lazy" onLoad={e=>{
                       const log = bottom.current?.parentElement;
@@ -400,6 +434,8 @@ function App() {
                     {local && <button className="button subtle small" disabled={pictureBusy}
                       onClick={()=>{setPictureMode(''); setDiscuss(message.id); sendId.current=null; composer.current?.focus();}}>Обсудить фото</button>}
                   </>}
+                  {local && message.comparison && <button className="button subtle small" disabled={pictureBusy}
+                    onClick={()=>chooseScene(message,'compare')}>Сравнить лицо</button>}
                   {message.photo_deleted && <p className="muted fine">Фото удалено</p>}
                   {message.review_failed && <p className="muted fine">Черновик памяти не подготовлен. Ответ сохранён.</p>}
                   {message.limited && <p className="muted fine">Достигнут лимит ответа</p>}
@@ -408,6 +444,12 @@ function App() {
                     : <p className="muted fine">Иллюстрация удалена из галереи.</p>)}
                 </div>
                 <div className="message-tools">
+                  {local && message.role==='assistant' && !!message.content.trim() && !message.generated && !message.media_id && <>
+                    <button className="text-button scene-action" disabled={pictureBusy || paging}
+                      onClick={()=>chooseScene(message,'direct')}><Camera size={14}/>Увидеть эту сцену</button>
+                    <button className="text-button scene-action" disabled={pictureBusy || paging}
+                      onClick={()=>chooseScene(message,'edit')}>Уточнить сцену</button>
+                  </>}
                   {message.content && <button className="icon-btn" title="Копировать" aria-label="Копировать сообщение"
                     onClick={() => void navigator.clipboard.writeText(message.content).then(() => setNotice('Сообщение скопировано.')).catch(showError)}><Copy size={14} /></button>}
                   {!message.photo_deleted && (local ? latest?.id===message.id && (message.source || message.role==='user')
@@ -487,15 +529,20 @@ function App() {
           </div>
         </aside>}
       </div>}
+      {sceneAction && local && !chatSetup && <SceneDialog action={sceneAction} error={sceneError} busy={sending}
+        close={()=>setSceneAction(undefined)} submit={notes=>void submitScene(sceneAction,notes)}/>}
       {chatSetup && activePersona && <ChatSetup persona={activePersona} portrait={character?.portrait_reference_id} configure={configurePhoto} config={local}
         preferred={lab.snapshot?.enabled ? lab.snapshot.preferences.selection : null}
         saved={async()=>{
           clearPhoto();
           const updated=await refresh();
           if(!configurePhoto || !updated.chat) {setPictureMode(''); setDiscuss('');}
-          else setNotice('Модель выбрана. Отправьте описание, чтобы создать фото.');
+          else if(!sceneAction) setNotice('Модель выбрана. Отправьте описание, чтобы создать фото.');
         }}
-        close={()=>{setChatSetup(false); setConfigurePhoto(false);}}/>}
+        close={saved=>{
+          if(!saved && configurePhoto) {setSceneAction(undefined); setPictureMode('');}
+          setChatSetup(false); setConfigurePhoto(false);
+        }}/>}
       {preview && <Modal title="Фото в переписке" close={()=>setPreview('')}>
         <img className="modal-media" src={API+'/messages/'+preview+'/photo'} alt="Снимок в переписке"/>
         <button className="button subtle" disabled={!!chatJob || sending} onClick={()=>{

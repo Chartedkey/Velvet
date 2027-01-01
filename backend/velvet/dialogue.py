@@ -1,6 +1,7 @@
 """One private conversation per persona, using the same local queue as the lab."""
 import asyncio
 import time
+from typing import Literal
 from dataclasses import dataclass, field
 
 import httpx
@@ -24,10 +25,14 @@ class PictureSettings(StrictModel):
     recipe: StrictBool = False
     portrait: str | None = Field(default=None, min_length=1, max_length=128)
     crop: Crop | None = None
+    adapter: Literal["plus", "plus_face"] = "plus"
+    strength: int = Field(default=80, ge=5, le=95, strict=True)
+    denoise: int = Field(default=40, ge=10, le=80, strict=True)
+    features: str = Field(default="", max_length=320, pattern=r"^[^\x00-\x1f]*$")
 
     @model_validator(mode="after")
     def check(self):
-        if bool(self.portrait) != bool(self.crop):
+        if bool(self.portrait) != bool(self.crop) or self.adapter == "plus_face" and not self.crop:
             raise ValueError
         return self
 

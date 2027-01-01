@@ -277,3 +277,12 @@ input[type=range] { width: 100%; }
 .picture-settings .form-section { margin-top:12px; }
 .picture-mode { flex-wrap:wrap; gap:8px; font-size:.84rem; }
 .picture-mode strong { flex:1 1 155px; color:#e4c2fa; }
+
+.message-tools { flex-wrap:wrap; align-items:center; }
+.message-tools .scene-action { display:inline-flex; align-items:center; gap:5px; font-size:.75rem; padding:3px 6px; border-radius:7px; }
+.message-tools .scene-action:hover { background:#382741; }
+.scene-dialog blockquote, .scene-quote { margin:0; border-left:3px solid var(--accent); background:#19141e;
+  padding:10px 12px; border-radius:0 9px 9px 0; max-height:23dvh; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; }
+.scene-quote { margin-bottom:8px; font-size:.78rem; color:#dfcde7; background:#22182b66; }
+.scene-dialog .scene-faces .face-preview { width:min(100%,165px); display:grid; align-items:center; font-size:.8rem; }
+.scene-dialog small { overflow-wrap:anywhere; }

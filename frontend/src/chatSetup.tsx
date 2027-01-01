@@ -3,12 +3,12 @@ import { MessageCircle } from 'lucide-react';
 import { FaceCrop, initialCrop, type Photo } from './faceCrop';
 import { readPhoto } from './faceDetail';
 import type { Config } from './imageLab';
-import { API, request, type ChatConfig } from './api';
+import { API, request, type ChatConfig, type FaceAdapter } from './api';
 import { ModelSelect } from './labTools';
 import { Modal } from './views';
 
 export function ChatSetup({ persona, portrait, config, preferred, close, saved, configure }: {
-  persona: string; portrait?:string|null; configure:boolean; config?: ChatConfig|null; preferred?: string|null; close:()=>void; saved:()=>Promise<unknown>;
+  persona: string; portrait?:string|null; configure:boolean; config?: ChatConfig|null; preferred?: string|null; close:(saved?:boolean)=>void; saved:()=>Promise<unknown>;
 }) {
   const [model, setModel] = useState(config?.model || '');
   const [vision, setVision] = useState(config?.vision || '');
@@ -16,6 +16,10 @@ export function ChatSetup({ persona, portrait, config, preferred, close, saved, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [recipe,setRecipe] = useState(!!config?.pictures?.recipe);
+  const [features,setFeatures] = useState(config?.pictures?.features || '');
+  const [adapter,setAdapter] = useState<FaceAdapter>(config?.pictures?.adapter || 'plus');
+  const [strength,setStrength] = useState(config?.pictures?.strength ?? 80);
+  const [denoise,setDenoise] = useState(config?.pictures?.denoise ?? 40);
   const [images, setImages] = useState<Config>();
   const [picture, setPicture] = useState(config?.pictures?.model || '');
   const [helper, setHelper] = useState(config?.pictures?.helper || '');
@@ -40,11 +44,11 @@ export function ChatSetup({ persona, portrait, config, preferred, close, saved, 
     setBusy(true); setError('');
     try {
       await request('/chat/settings', 'PUT', {
-        ...(local && picture ? {pictures:{model:picture, recipe, helper:helper||null, ...(crop?{portrait,crop}:{})}} : {}),
+        ...(local && picture ? {pictures:{model:picture, recipe, features:features.trim(), helper:helper||null, ...(crop?{portrait,crop,adapter,strength,denoise}:{})}} : {}),
         persona_id:persona, model:local?model:null, vision:local && vision?vision:null,
       });
       await saved();
-      close();
+      close(true);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -82,6 +86,9 @@ export function ChatSetup({ persona, portrait, config, preferred, close, saved, 
               {helper && !catalog.includes(helper) && <option>{helper}</option>}
               {catalog.map(name=><option key={name}>{name}</option>)}
             </select></label>
+            <label>Закреплённые черты внешности<input maxLength={320} disabled={busy} value={features}
+              placeholder="green eyes, freckles, curly brown hair" onChange={e=>setFeatures(e.target.value)}/></label>
+            <small>Необязательно. Эти слова на английском будут в начале каждого промта для сцены и лица. Одежду и позу лучше указать в просьбе.</small>
             <label className="check"><input type="checkbox" checked={recipe} disabled={busy}
               onChange={e=>setRecipe(e.target.checked)}/>Сохранить промт, имя персонажа и параметры в Галерее</label>
             {binding && <small>{images?.profiles[binding.profile]?.label} · {binding.memory_mode==='conserve'?'Экономия VRAM с RAM':binding.memory_mode==='balanced'?'GPU и RAM':'Только GPU'} · параметры из Студии. Точное сходство не гарантировано.</small>}
@@ -91,7 +98,20 @@ export function ChatSetup({ persona, portrait, config, preferred, close, saved, 
                 {crop && <button className="button subtle" disabled={busy} onClick={()=>setCrop(null)}>Без портрета</button>}
               </div>
               {crop && photo && <FaceCrop photo={photo} crop={crop} set={setCrop} disabled={busy}/>}
-              <small>{crop?'IP-Adapter Plus SDXL · сцена 25 %, лицо 80 %, перерисовка 40 %, 768 × 768.':'Можно добавить сходство с портретом в два прохода. Понадобятся IP-Adapter Plus SDXL и CLIP Vision.'}</small>
+              {crop ? <>
+                <small>Сцена · Plus SDXL, 25 %. Лицо · 768 × 768. Для сравнения промты, параметры и рамка лица сохраняются в чате.</small>
+                <label>Адаптер для лица<select value={adapter} disabled={busy} onChange={e=>setAdapter(e.target.value as FaceAdapter)}>
+                  <option value="plus">IP-Adapter Plus</option>
+                  <option value="plus_face">IP-Adapter Plus Face</option>
+                </select></label>
+                {adapter==='plus_face' && !images?.face_files?.some(f=>f.optional && f.ok) &&
+                  <small className="lab-alert">Для Plus Face проверьте ip-adapter-plus-face_sdxl_vit-h.safetensors в Models/Face.</small>}
+                <label>Влияние на лицо · {strength} %<input type="range" min={5} max={95} step={5}
+                  value={strength} disabled={busy} onChange={e=>setStrength(e.target.valueAsNumber)}/></label>
+                <label>Сила перерисовки · {denoise} %<input type="range" min={10} max={80} step={5}
+                  value={denoise} disabled={busy} onChange={e=>setDenoise(e.target.valueAsNumber)}/></label>
+                <small>Высокая перерисовка может изменить мимику и освещение.</small>
+              </> : <small>Можно добавить сходство с портретом в два прохода. Понадобятся IP-Adapter Plus SDXL и CLIP Vision.</small>}
             </> : <small>Используем текст внешности из профиля. Для двух проходов нужны основной портрет и Illustrious / SDXL.</small>}
           </>}
         </div>

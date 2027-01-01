@@ -31,8 +31,16 @@ def page(connection, before=None, after=None, limit=PAGE):
     if not after:
         items.reverse()
     for item in items:
+        if item.get("scene_from"):
+            original = visible_message(connection, item["scene_from"])
+            if original:
+                text = original["content"]
+                item["scene_excerpt"] = text[:160] + ("…" if len(text) > 160 else "")
         item.pop("description", None)
         item.pop("scene_prompt", None)
+        if face := item.pop("face_run", None):
+            item["comparison"] = {key: face[key] for key in (
+                "original", "final", "crop", "portrait", "area", "adapter", "strength", "denoise", "seed", "other")}
         item.pop("reviewable", None)
     return {"messages": items, "older": bool(after) or more, "newer": bool(before) or bool(after and more)}
 
@@ -105,3 +113,11 @@ def discussions(connection, message_id):
         AND json_extract(data,'$.discuss') = ?
     """, (active_id(connection), message_id)).scalars()
     return [json.loads(row) for row in rows]
+
+
+def visible_message(connection, key):
+    """Match the same persona and replacement rules as paging, even on older pages."""
+    owner = active_id(connection)
+    row = connection.exec_driver_sql(
+        f"SELECT m.data FROM messages m WHERE m.id = ? AND {_VISIBLE}", (key, owner, owner)).scalar()
+    return json.loads(row) if row else None

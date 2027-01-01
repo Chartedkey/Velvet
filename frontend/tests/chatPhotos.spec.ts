@@ -12,8 +12,9 @@ test('request a character picture, disambiguate, cancel, discuss and return to t
     return route.fulfill({json:{...data,chat:data.character?config:null,messages}});
   });
   await page.route('**/api/v1/lab/images',route=>route.fulfill({json:{
-    models:{studio:{display_name:'Акварель',memory_mode:'conserve',profile:'illustrious',components:{}}},
-    profiles:{illustrious:{label:'SDXL'}},
+    models:{studio:{display_name:'Акварель',memory_mode:'conserve',profile:'illustrious',components:{checkpoint:'water.safetensors'}}},
+    profiles:{illustrious:{label:'SDXL'}},picks:{favorites:['studio'],last:{}},
+    notes:{'Checkpoints/water.safetensors':'Хорошо рисует пейзажи'},
   }}));
   await page.route('**/api/v1/chat/settings',route=>{
     config=route.request().postDataJSON();
@@ -47,6 +48,8 @@ test('request a character picture, disambiguate, cancel, discuss and return to t
   await ask.click();
   const modal=page.getByRole('dialog',{name:'Модели чата'});
   await modal.getByLabel('Модель Студии').selectOption('studio');
+  await expect(modal.getByRole('button',{name:'Убрать из избранного'})).toHaveAttribute('aria-pressed','true');
+  await expect(modal.getByText('Хорошо рисует пейзажи')).toBeVisible();
   await expect(modal.getByText(/Экономия VRAM с RAM/)).toBeVisible();
   await modal.getByText('Включить Ollama').click();
   await page.getByRole('button',{name:'Отмена',exact:true}).click();

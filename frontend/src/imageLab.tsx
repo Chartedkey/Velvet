@@ -1,3 +1,4 @@
+import { ImagePicker, useImageConfig, savePick, type Picks } from './imagePicker';
 import { LoraPanel, useLoras, type LoraCatalog } from './loras';
 import { DiscussPhoto } from './reactions';
 import { useEffect, useRef, useState } from 'react';
@@ -22,6 +23,7 @@ type Models = Record<string, Model>;
 type Profile = { label: string; style: string; defaults: Values; slots: Record<string, string> };
 export type Config = {
   loras?: LoraCatalog;
+  picks?: Picks; picks_error?: string;
   notes?: Record<string, string>; notes_error?: string;
   face_files?: FaceFile[]; models: Models; profiles: Record<string, Profile>;
   constraints: Record<string, { type: string; min: number; max: number; step: number; choices: string[] }>;
@@ -45,7 +47,8 @@ const noPrompt = (values: Values) => Object.fromEntries(Object.entries(values)
 export function ImageLab({ visible, blocked, refresh, selectedText, onReading, studio }: {
   studio?: Studio;
   selectedText?: string | null; onReading?: (r: Reading) => void; visible: boolean; blocked: boolean; refresh: () => void }) {
-  const [config, setConfig] = useState<Config>();
+  const [config, setConfig] = useImageConfig();
+  const view = studio?'studio':'lab';
   const [wizard, setWizard] = useState<Config>();
   const [advanced, setAdvanced] = useState(!studio);
   const simple = !!studio && !advanced;
@@ -110,7 +113,8 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   async function load(preferred?: string) {
     const data = await request<Config>(endpoint);
     setConfig(data);
-    select(data, preferred ?? Object.keys(data.models)[0] ?? '');
+    const recent = data.picks?.last[view];
+    select(data, preferred ?? (recent && Object.hasOwn(data.models,recent) ? recent : Object.keys(data.models)[0] ?? ''));
   }
   useEffect(() => {
     if (!visible || busy) return;
@@ -251,6 +255,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   async function save(models: Models, id: string) {
     await request(endpoint, 'PUT', { models });
     await load(id);
+    if (config?.picks && id) await savePick({id,view});
     setNote('Настройки моделей сохранены.');
   }
   function importConfig(file: File) {
@@ -338,12 +343,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
   return <div className="image-lab">
     {studio ? <StudioModes configure={studio.configure} advanced={advanced} change={setAdvanced}/> :
     <div className="lab-selector surface">
-      <label>Мои модели
-        <select value={modelId} disabled={disabled} onChange={e => select(data, e.target.value)}>
-          <option value="">Новая конфигурация</option>
-          {Object.entries(data.models).map(([id, model]) => <option key={id} value={id}>{nameOf(model)}</option>)}
-        </select>
-      </label>
+      <ImagePicker data={data} view="lab" value={modelId} disabled={disabled} select={id=>select(data,id)}/>
       <button className="button subtle" disabled={disabled} onClick={() => void perform(async () => {
         setWizard(await request<Config>(endpoint));
       })}><Plus size={16}/>Добавить модель</button>
@@ -377,12 +377,7 @@ export function ImageLab({ visible, blocked, refresh, selectedText, onReading, s
       <div className="image-left">
         <section className="surface lab-options">
           {studio && <>
-            <label>Модель изображения
-              <select value={modelId} disabled={disabled || !available} onChange={e => select(data, e.target.value)}>
-                {!available && <option value="">Нет сохранённых моделей</option>}
-                {Object.entries(data.models).map(([id, model]) => <option key={id} value={id}>{nameOf(model)}</option>)}
-              </select>
-            </label>
+            <ImagePicker data={data} view="studio" value={modelId} disabled={disabled||!available} select={id=>select(data,id)}/>
             {!available || !ready ? <div className="lab-alert">
               {available ? 'Не найдены компоненты модели.' : 'Сначала добавьте модель и сохраните её настройки.'}
               {' '}<button type="button" className="text-button" onClick={studio.configure}>Открыть «Тестирование ИИ»</button>

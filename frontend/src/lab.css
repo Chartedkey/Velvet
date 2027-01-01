@@ -296,3 +296,16 @@
 .lora-panel[open] > :not(summary) { display:block; margin-top:12px; }
 .lora-panel[open] > .reference-actions, .lora-panel[open] > .lora-add { display:flex; }
 .lora-panel[open] > .lora-row { display:grid; }
+
+.image-picker {min-width:0;display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+.lab-selector .image-picker {flex:1 1 340px}
+.picker-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;align-items:end}
+.picker-row label,.picker-row select {min-width:0;width:100%;text-overflow:ellipsis}
+.picker-row .icon-btn {height:42px;width:36px;border:1px solid var(--line)}
+.picker-row .icon-btn[aria-pressed=true] {color:#ffd584}
+.picker-row .icon-btn[aria-expanded=true] {color:var(--accent);background:#372844}
+.picker-filters {display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+.picker-filters small,.image-picker>small {color:var(--muted);overflow-wrap:anywhere}
+.lab-selector:has(.picker-filters) {align-items:start}
+.lab-selector:has(.picker-filters) > button {margin-top:22px}
+@media(max-width:720px){.lab-selector:has(.picker-filters) > button {margin-top:0}}

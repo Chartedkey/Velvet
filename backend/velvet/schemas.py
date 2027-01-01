@@ -52,16 +52,19 @@ class Message(Input):
     scene_from: str | None = Field(default=None, min_length=1, max_length=128)
     compare_face: str | None = Field(default=None, min_length=1, max_length=128)
     discuss: str | None = Field(default=None, max_length=128)
+    frame: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     photo: str | None = Field(default=None, min_length=4, max_length=11184812, repr=False)
     consent: StrictBool = False
 
     @model_validator(mode="after")
     def valid(self):
-        if sum(bool(x) for x in (self.picture, self.discuss, self.photo, self.scene_from, self.compare_face)) > 1:
+        if sum(bool(x) for x in (self.picture, self.discuss, self.photo, self.frame, self.scene_from, self.compare_face)) > 1:
             raise ValueError
         if self.compare_face and self.content:
             raise ValueError
-        if not (self.content or self.photo or self.scene_from or self.compare_face) or self.photo and not self.consent:
+        if (self.photo or self.frame) and not self.consent:
+            raise ValueError
+        if not (self.content or self.photo or self.frame or self.scene_from or self.compare_face):
             raise ValueError
         return self
 

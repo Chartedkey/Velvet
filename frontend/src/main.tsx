@@ -1,3 +1,4 @@
+import { PhotoChatContext } from './photoChat';
 import { useEffect, useRef, useState } from 'react';
 import { ChatHistory, type Direction } from './chatHistory';
 import { ChatSetup } from './chatSetup';
@@ -109,9 +110,9 @@ function App() {
     setError(reason instanceof Error ? reason.message : 'Операция не выполнена.');
   }
 
-  function watch(job: Job) {
+  function watch(job: Job, completed?:()=>void) {
     if (streams.current.has(job.id)) return;
-    if (!activeJob(job)) { void refresh().catch(showError); return; }
+    if (!activeJob(job)) { if(job.status==='completed') completed?.(); void refresh().catch(showError); return; }
     setJobs(previous => ({ ...previous, [job.id]: job }));
     const events = new EventSource(API + '/jobs/' + job.id + '/events');
     streams.current.set(job.id, events);
@@ -126,6 +127,7 @@ function App() {
       });
       if (!activeJob(current)) {
         stop();
+        if (current.status==='completed') completed?.();
         if (current.error) setError(current.error.message);
         else if (current.status === 'cancelled') setNotice('Задача отменена.');
         else if (current.kind === 'image') setNotice('Демо-иллюстрация сохранена в галерее.');
@@ -143,7 +145,7 @@ function App() {
     setError('');
     await request('/session', 'POST');
     const data = await refresh();
-    data.jobs.forEach(watch);
+    data.jobs.forEach(job=>watch(job));
     setPage(current => current === 'welcome' && data.character ? 'chat' : current);
   }
 
@@ -336,7 +338,20 @@ function App() {
       }).catch(showError);
     }} />;
 
-  return <div className="shell">
+  return <PhotoChatContext.Provider value={local&&activePersona&&character ? {
+    persona:activePersona, name:character.name, model:local.model, vision:local.vision,
+    messages:messages||[], busy:sending, job:chatJob, error, cancel, open:()=>go('chat'),
+    async send(body,done) {
+      setSending(true);setError('');setNotice('');
+      try {
+        const job=await request<Job>('/messages','POST',{...body,persona_id:activePersona,model:local.model});
+        watch(job,done);
+        await refresh().catch(showError);
+      } catch (issue) {showError(issue);throw issue;}
+      finally { setSending(false); }
+    },
+  }:null}>
+  <div className="shell">
     <aside className={'sidebar' + (menu ? ' open' : '')}>
       <button className="brand" onClick={() => go(character ? 'chat' : 'welcome')} aria-label="Velvet, главная">
         <span className="brand-icon"><Sparkles size={20} strokeWidth={1.7} /></span><span>Velvet<i>.</i></span>
@@ -557,7 +572,7 @@ function App() {
         {imageForm}
       </Modal>}
     </div>
-  </div>;
+  </div></PhotoChatContext.Provider>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

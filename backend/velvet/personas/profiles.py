@@ -27,6 +27,9 @@ def from_legacy(character, previous=None, **changes):
     values = character.model_dump(include=set(LEGACY_FIELDS) | {"greeting"})
     if previous is None:
         values["system_prompt"] = character.personality
+    for key in ("system_prompt", "description"):
+        if getattr(character, key) is not None:
+            values[key] = getattr(character, key)
     return Persona.model_validate({
         **(previous.model_dump() if previous else {}), **values, "reference_ids": character.references,
         "appearance_prompt": character.appearance, "visual_style_prompt": character.style, **changes,

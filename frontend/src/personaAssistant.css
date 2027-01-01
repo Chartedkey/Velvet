@@ -1,0 +1,32 @@
+dialog.author { width:min(1020px,95vw); max-width:95vw; max-height:92dvh; }
+.author[open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+.author header, .author footer { padding:14px 20px; gap:12px; }
+.author header { border-bottom:1px solid var(--line); }
+.author h2, .author-tools, .author footer { display:flex; align-items:center; }
+.author h2 { font-size:1.04rem; gap:9px; }
+.author footer { border-top:1px solid var(--line); justify-content:space-between; flex-wrap:wrap; }
+.author small { line-height:1.45; overflow-wrap:anywhere; }
+.author-body { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.15fr); min-height:0; }
+.author-body .lab-options, .author-preview { overflow:auto; padding:18px; align-content:start; grid-template-columns:minmax(0,1fr); }
+.author-preview { display:grid; gap:10px; background:var(--sidebar); }
+.author-preview h3 { font-size:1rem; }
+.author-thread { overflow:auto; max-height:22vh; }
+.author-thread p { padding:9px 12px; margin:4px 0; border-radius:10px; font-size:.86rem; white-space:pre-wrap; overflow-wrap:anywhere; }
+.author-thread p:first-child { margin-left:12%; background:#443152; }
+.author-thread p:last-child { margin-right:12%; background:var(--bg); }
+.author-field { min-width:0; padding:6px 10px 10px; border:1px solid transparent; border-radius:10px; }
+.author-field.edited { border-color:#795892; background:#28202f; }
+.author-tools label { margin-right:auto; }
+.author-tools button[aria-pressed=true], .author h2 svg { color:var(--accent); }
+.author-tools button { flex-shrink:0; }
+.author-field small { display:block; margin-top:6px; white-space:pre-wrap; }
+.author-field textarea:disabled { opacity:.65; }
+@media(max-width:800px) {
+  .author-body { display:block; overflow:auto; }
+  .author-body .lab-options, .author-preview { padding:12px; overflow:visible; }
+  .author .form-grid { grid-template-columns:minmax(0,1fr); }
+  .author header, .author footer { padding:8px 12px; gap:6px; }
+}
+.author-entry { margin-bottom:16px; }
+.author-field input, .author-field textarea { width:100%; }
+.author-field input[type=range] { margin-inline:0; }

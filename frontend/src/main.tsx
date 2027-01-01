@@ -313,9 +313,9 @@ function App() {
         vision={{enabled: !!lab.snapshot?.enabled, selected: lab.snapshot?.enabled ? lab.snapshot.preferences.selection : null, refresh: lab.refresh}}
         key={page + (state.character?.persona_id ?? "")} state={state} wizard={page === 'wizard'}
         onBack={onWizardBack} refresh={refresh} onReplace={() => go('wizard')} onSave={async form => {
-          const { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed } = form;
+          const { name, age, description, system_prompt, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed } = form;
           await request('/character' + (page === 'wizard' && character ? '?replace=true' : ''), 'PUT',
-            { name, age, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed });
+            { name, age, description, system_prompt, style, appearance, biography, interests, personality, speech, relationship, greeting, traits, references, confirmed });
           await refresh();
           go('chat');
         }} />}

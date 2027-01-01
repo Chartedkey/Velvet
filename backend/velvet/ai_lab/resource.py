@@ -15,7 +15,7 @@ from .appearance import PhotoDraft
 from .reactions import PhotoTurn, Session
 from .assistant import Draft
 from .guard import SafetyStop, trace, validate_sample
-from .ollama import number
+from .ollama import StructuredRequest, number
 from .telemetry import MIB, RAM_RESERVE, VRAM_RESERVE, Monitor
 
 SAMPLE_INTERVAL = 0.25
@@ -239,7 +239,7 @@ class ResourceManager:
                 body.think = body.thinking == "on"
             elif body.thinking == "on":
                 raise EngineError("Модель не подтвердила поддержку размышления. Выберите «Авто».")
-        elif (isinstance(body, (Draft, PhotoDraft)) or job.get("benchmark") or job.get("comparison") or job.get("conversation")) and isinstance(caps, list) and "thinking" in caps:
+        elif (isinstance(body, StructuredRequest) or job.get("benchmark") or job.get("comparison") or job.get("conversation")) and isinstance(caps, list) and "thinking" in caps:
             body.think = False
         return digest, size, block_count(info) if self.engines.preferences.ollama_ram else None
 
@@ -291,10 +291,10 @@ class ResourceManager:
         metrics["estimated_mib"] = needed
         # VRAM counters can lag behind process exit. Never lower the reserve.
         deadline = time.monotonic() + COMFY_MEMORY_WAIT
-        hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, (Draft, PhotoDraft)) else None
+        hint = "Освободите видеопамять или выберите меньшую модель помощника." if isinstance(body, StructuredRequest) else None
         if isinstance(body, PhotoTurn):
             hint = "Освободите VRAM или выберите меньшую модель. Резерв сохранён."
-        retry_memory = not rows and (isinstance(body, (PhotoTurn, Draft, PhotoDraft))
+        retry_memory = not rows and (isinstance(body, (PhotoTurn, StructuredRequest))
                                      or job.get("benchmark") or job.get("comparison") or job.get("conversation")
                                      or job.get("phase") == "releasing")
         while True:
@@ -372,7 +372,7 @@ class ResourceManager:
             check_capacity(await self.sample(metrics))
 
         # Keep unvalidated model output out of the public job and event stream.
-        structured = isinstance(body, (PhotoDraft, Draft))
+        structured = isinstance(body, StructuredRequest)
         private = {"text": "", "metrics": metrics} if structured else job
         if isinstance(body, PhotoTurn) and body.brief:
             await body.describe(api, job, before_retry, cancel, layers)
@@ -380,9 +380,7 @@ class ResourceManager:
             await ollama.complete(api, body, keep, private, job["started"], before_retry, cancel, layers)
         if cancel.is_set():
             return
-        if isinstance(body, PhotoDraft):
-            private["appearance"] = body.preview(private)
-        elif isinstance(body, Draft):
+        if structured:
             body.preview(private)
         check_capacity(await self.sample(metrics))
         if not keep:
@@ -401,7 +399,7 @@ class ResourceManager:
                 if saved:
                     metrics["profile_mib"] = memory.forecast(weights + scratch, saved, False)
 
-        if isinstance(body, (PhotoDraft, Draft)) and not cancel.is_set():
+        if structured and not cancel.is_set():
             for key in ("appearance", "draft", "proposal"):
                 if key in private:
                     job[key] = private[key]
@@ -477,7 +475,7 @@ class ResourceManager:
                         await body.run(self, api, job["id"])
                         return
                     model = None
-                    if isinstance(body, (Draft, PhotoDraft)) or job.get("comparison") or job.get("calibrate"):
+                    if isinstance(body, StructuredRequest) or job.get("comparison") or job.get("calibrate"):
                         model = await self.prepare_prompt(api, body, job, cancel)
                         if cancel.is_set():
                             return

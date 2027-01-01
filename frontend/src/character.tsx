@@ -1,8 +1,9 @@
 import { Outfits } from './looks';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Download, ImagePlus, RotateCcw, UserRound, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Download, ImagePlus, RotateCcw, Sparkles, UserRound, X } from 'lucide-react';
 import { API, blankCharacter, neutral, portrait, readDraft, request, traitLabels } from './api';
 import type { Character, State, Trait } from './api';
+import { PersonaAssistant } from './personaAssistant';
 import { DescribePhoto } from './appearance';
 import { importPersona, ModelFields, PersonaDirectory } from './persona';
 import type { Catalog, Directory, Persona, PersonaDetail } from './persona';
@@ -28,6 +29,8 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
   const [mode, setMode] = useState(() => wizard ? readDraft('velvet-character-mode', 'manual') : 'photos');
   const [step, setStep] = useState(0);
   const [consent, setConsent] = useState(false);
+  const [assistant, setAssistant] = useState(false);
+  const [newName, setNewName] = useState<string>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -177,7 +180,7 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
     <Heading title={wizard ? 'Создать персонажа' : 'Профиль персонажа'}
       subtitle={wizard ? 'Настройте внешность, характер и историю знакомства.' : 'Настройте личность, внешний вид, модели и память.'} />
     {!wizard && personaId && directory && <PersonaDirectory directory={directory} active={personaId}
-      pending={pending} disabled={dirty} onChange={(path, body) => void handle(async () => {
+      pending={pending} disabled={dirty} assist={vision.enabled ? setNewName : undefined} onChange={(path, body) => void handle(async () => {
         if (body instanceof File) await importPersona(body);
         else await request(path, 'POST', body);
         await refresh();
@@ -192,6 +195,33 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
           setMode(value); setStep(0); localStorage.setItem('velvet-character-mode', JSON.stringify(value));
         }}>{label}</button>)}
     </div>}
+    {!step && tab === 'Личность' && <div className="reference-actions author-entry">
+      <button type="button" className="button subtle" disabled={pending || !vision.enabled || (!wizard && !advanced)}
+        onClick={() => setAssistant(true)}><Sparkles size={17}/> Помощник создания персонажа</button>
+      <small className="muted">{vision.enabled ? 'Обсудите идею или заполните анкету по описанию.' :
+        'Помощник доступен в установленном Velvet с локальной моделью Ollama.'}</small>
+    </div>}
+    {newName !== undefined && <PersonaAssistant creating selected={vision.selected} refresh={vision.refresh}
+      profile={{name:newName, age:25, biography:'', greeting:'', interests:'', personality:'', speech:'',
+        relationship:'', traits:neutral, description:'', system_prompt:''}}
+      close={() => setNewName(undefined)} apply={async profile => {
+        await request('/personas', 'POST', profile);
+        setNewName(undefined);
+        await handle(async () => { await refresh(); });
+      }}/>}
+    {assistant && <PersonaAssistant selected={vision.selected} refresh={vision.refresh}
+      profile={{
+        name:form.name, age:form.age, biography:form.biography, greeting:form.greeting, interests:form.interests,
+        personality:form.personality, speech:form.speech, relationship:form.relationship, traits:form.traits,
+        description:advanced?.description ?? form.description ?? '', system_prompt:advanced?.system_prompt ?? form.system_prompt ?? '',
+      }} close={() => setAssistant(false)}
+      apply={({description, system_prompt, ...patch}) => {
+        update({...patch, ...(wizard ? {description, system_prompt} : {}), confirmed:false});
+        if (!wizard) updateAdvanced({description, system_prompt});
+        setAssistant(false);
+        setError('');
+        setNotice('Черновик перенесён. Проверьте поля и сохраните персонажа.');
+      }}/>}
     <form onSubmit={event => {
       event.preventDefault();
       if (!validate()) return;
@@ -226,13 +256,21 @@ export function CharacterEditor({ state, vision, wizard, onSave, onBack, onRepla
             <label>Возраст<input type="number" value={form.age || ''} min={18} max={120} required onChange={event => update({ age: Number(event.target.value) })} /></label>
             {Object.keys(fields).filter(field => wizard || ['biography', 'greeting'].includes(field))
               .map(field => renderField(field as keyof typeof fields))}
-            {!wizard && advanced && <label>Краткое описание<textarea rows={2} maxLength={4000} value={advanced.description} onChange={event => updateAdvanced({ description: event.target.value })} /></label>}
+            {(wizard || advanced) && <label>Краткое описание<textarea rows={2} maxLength={4000}
+              value={advanced?.description ?? form.description ?? ''} onChange={event => {
+                const patch = {description:event.target.value};
+                if (wizard) update(patch); else updateAdvanced(patch);
+              }}/></label>}
           </div>
           {wizard && describe}
         </section>
         {wizard && mode !== 'manual' && references}
-        {!wizard && advanced && <section className="surface form-section">
-          <label>System Prompt<textarea rows={7} maxLength={4000} value={advanced.system_prompt} onChange={event => updateAdvanced({ system_prompt: event.target.value })} /></label>
+        {(wizard || advanced) && <section className="surface form-section">
+          <label>System Prompt<textarea rows={5} maxLength={4000} value={advanced?.system_prompt ?? form.system_prompt ?? ''}
+            onChange={event => {
+              const patch = {system_prompt:event.target.value};
+              if (wizard) update(patch); else updateAdvanced(patch);
+            }}/></label>
           <p className="muted fine">Инструкции сохраняются в профиле. Демо-чат использует MockProvider.</p>
         </section>}
         <section className="surface form-section">

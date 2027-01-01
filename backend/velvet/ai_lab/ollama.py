@@ -55,6 +55,13 @@ class TextRequest(StrictModel):
         return result
 
 
+class StructuredRequest(TextRequest):
+    """Assistant jobs expose only the validated result to the UI."""
+
+    def preview(self, job):
+        raise NotImplementedError
+
+
 class EmptyAnswer(EngineError):
     """No visible content. Keep only the stop category, never reasoning text."""
 

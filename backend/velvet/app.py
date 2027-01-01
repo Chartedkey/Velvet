@@ -540,9 +540,19 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             item = {"id": identifier(), "content": body.content, "role": "user", "created_at": stamp()}
             if config:
                 item["provider"] = "ollama"
-            if (body.discuss or body.picture) and not config:
+            if (body.discuss or body.picture or body.scene_from or body.compare_face) and not config:
                 fail("photo", "Включите локальную модель в «Модели чата».", 409)
-            if body.discuss:
+            if body.scene_from or body.compare_face:
+                if not config.get("pictures"):
+                    return {"intent": "configure"}
+                item["picture"] = "new"
+                if body.scene_from:
+                    item["scene_from"] = body.scene_from
+                    item["content"] = body.content or "Увидеть эту сцену"
+                else:
+                    item["compare_face"] = body.compare_face
+                    item["content"] = "Сравнить обработку лица на этом кадре"
+            elif body.discuss:
                 item["discuss"] = body.discuss
             elif config and not photo:
                 intent = chat_photos.intent(body.content, body.picture)
@@ -582,6 +592,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
                 fail("photo", "Фото не найдено.", 404)
             remove(connection, "media", msg.pop("photo_id"))
             msg.pop("scene_prompt", None)
+            msg.pop("face_run", None)
             put(connection, "messages", {**msg, "photo_deleted": True})
             for source in [msg, *history.discussions(connection, message_id)]:
                 for reply in history.replies(connection, source["id"]):

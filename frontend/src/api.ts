@@ -1,3 +1,9 @@
+import type { Crop } from './faceCrop';
+export type FaceAdapter = 'plus' | 'plus_face';
+export interface FaceRun {
+  original:string; final:string; other:string|null; portrait:string; area:Crop; crop:Crop;
+  seed:number; strength:number; denoise:number; adapter:FaceAdapter;
+}
 export const API = '/api/v1';
 
 export async function request<T = unknown>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -58,6 +64,7 @@ export interface Media {
 }
 
 export interface Message {
+  comparison?:FaceRun; scene_excerpt?:string;
   review_failed?: boolean;
   usage?: { prompt?: number|null; estimated: number; context: number; history: number; memories: number;
     peak_ram?: number; peak_vram?: number };
@@ -78,7 +85,8 @@ export interface Memory extends MemoryInput {
 }
 
 export type ChatConfig = { model:string; vision?:string|null; pictures?:{
-  model:string; recipe?:boolean; helper?:string|null; portrait?:string|null; crop?:import('./faceCrop').Crop|null;
+  model:string; recipe?:boolean; helper?:string|null; portrait?:string|null; crop?:Crop|null;
+  adapter?:FaceAdapter; features?:string; strength?:number; denoise?:number;
 } };
 
 export interface Job {

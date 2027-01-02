@@ -377,6 +377,14 @@ class ImageRun:
     async def run(self):
         job, body, storage = self.job, self.body, self.manager.storage
         settings = body.detail
+
+        # Respect the separate opt-in for saving a chat picture to the gallery with parameters.
+        record = None if job.get("private_chat") else body
+
+        def measurements():
+            return {"elapsed_ms": round((time.monotonic() - job["started"]) * 1000),
+                    "peak_vram": job["metrics"].get("peak_vram")}
+
         studio = job.get("studio", False)
         await asyncio.to_thread(prepare_disk, storage, job["id"], studio=studio)
         if settings and settings.scene:
@@ -390,7 +398,8 @@ class ImageRun:
             if not data or self.cancel.is_set():
                 return
             key = uuid4().hex if settings else job["id"]
-            if not await asyncio.to_thread(store_png, storage, key, data, size, studio=studio, body=body):
+            if not await asyncio.to_thread(store_png, storage, key, data, size, studio=studio, body=record,
+                                           **measurements()):
                 job["gallery_warning"] = True
             if not settings:
                 job["image"] = key + ".png"
@@ -425,7 +434,7 @@ class ImageRun:
             merged = await asyncio.to_thread(patch.composite, data)
             if not self.cancel.is_set():
                 if not await asyncio.to_thread(store_png, storage, job["id"], merged, patch.scene.size,
-                                               studio=studio, body=body, original=job.get("original")):
+                                               studio=studio, body=record, original=job.get("original"), **measurements()):
                     job["gallery_warning"] = True
                 job["image"] = job["id"] + ".png"
 

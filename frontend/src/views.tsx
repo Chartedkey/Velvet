@@ -293,7 +293,7 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
         })}><option value="auto">Авто · диагностика устройства</option><option value="target">Вручную · целевой ПК Windows</option></select></label>
       </div>
       {state.settings.hardware === 'target' && <p>Intel Core i5-13500 · RTX 4070 Ti · ожидаемые 12 ГБ VRAM · 64 ГБ RAM</p>}
-      <p className="muted">Условный бюджет демо-изображения {profile.image_mib} МиБ · темп потока {profile.chunks} · 1 активная задача. GPU не требуется.</p>
+      {!state.image_workspace && <p className="muted">Условный бюджет демо-изображения {profile.image_mib} МиБ · темп потока {profile.chunks} · 1 активная задача. GPU не требуется.</p>}
     </section>
     <section className="surface form-section">
       <div className="section-title"><h2><Activity size={18} /> Диагностика</h2><button className="button subtle small" disabled={busy} onClick={scan}><RefreshCw size={15} /> {busy ? 'Проверяем…' : 'Проверить устройство'}</button></div>
@@ -312,16 +312,16 @@ export function SettingsView({ state, save, reset }: { state: State; save: (sett
     <section className="surface form-section">
       <h2>Движки и данные</h2>
       <dl className="diagnostics">
-        <dt>Чат и изображения</dt><dd>{state.chat ? 'Чат · локальная Ollama' : 'Чат · демонстрационный режим'}</dd>
+        {state.image_workspace?<><dt>Генерация изображений</dt><dd>ComfyUI · локально</dd></>:<><dt>Чат и изображения</dt><dd>{state.chat ? 'Чат · локальная Ollama' : 'Чат · демонстрационный режим'}</dd></>}
         <dt>Язык</dt><dd>Русский</dd>
         <dt>Облачные запросы</dt><dd>Выключены · $0 из $15/месяц</dd>
         <dt>Импорт из резервной копии</dt><dd>При запуске Windows-версии, если база отсутствует</dd>
       </dl>
-      <p className="muted fine">Резервная копия SQLite содержит фото, историю и настройки. Храните её локально.</p>
+      <p className="muted fine">Резервная копия SQLite содержит фото, историю и настройки. Храните её локально. PNG и параметры Галереи нужно копировать отдельно.</p>
       <div className="actions"><a className="button subtle" href={API + '/backup'} download><Download size={16} /> Скачать резервную копию</a>
-      <button className="button danger" onClick={() => {
+      {!state.image_workspace && <button className="button danger" onClick={() => {
         if (window.confirm('Очистить все локальные данные, включая фото, диалог и настройки?')) reset();
-      }}><Trash2 size={16} /> Очистить локальные данные</button></div>
+      }}><Trash2 size={16} /> Очистить локальные данные</button>}</div>
     </section>
   </div>;
 }

@@ -22,7 +22,7 @@ export function PortraitPicker({label,disabled,choose}:{label:string;disabled:bo
     <button type="button" className="button small subtle" disabled={disabled||loading}
       aria-expanded={!!cards} onClick={()=>cards?setCards(undefined):void open()}>{loading?'Загрузка…':label}</button>
     {error && <small role="alert">{error}</small>}
-    {cards && (!cards.length ? <small>Выберите основной портрет в анкете на вкладке «Внешность».</small> :
+    {cards && (!cards.length ? <small>В библиотеке нет сохранённых портретов. Можно выбрать файл с компьютера.</small> :
       <label>Чей портрет использовать<select value="" disabled={disabled} onChange={event=>{
         const card=cards.find(item=>item.id===event.target.value);
         if(card){setCards(undefined);choose(card);}

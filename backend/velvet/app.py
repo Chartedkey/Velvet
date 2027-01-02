@@ -171,6 +171,7 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
             connection.exec_driver_sql("BEGIN")
             recent = history.page(connection)
             return {
+                "image_workspace": storage is not None,
                 "character": legacy_profile(current(connection)),
                 "chat": dialogue.settings(connection),
                 **recent,
@@ -1029,12 +1030,27 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         return {"saved": True}
 
     @app.get(prefix + "/gallery")
-    def gallery_list(tests: bool = False):
-        return gallery_call(gallery.listing, tests)
+    def gallery_list(tests: bool = False, trash: bool = False):
+        return gallery_call(gallery.listing, tests, trash)
+
+    @app.post(prefix + "/gallery/batch")
+    def gallery_batch(body: gallery.Batch):
+        return gallery_call(gallery.batch, body)
+
+    @app.post(prefix + "/gallery/{key}/reveal")
+    def gallery_reveal(key: gallery.Key, tests: bool = False):
+        path = gallery_call(picture_path, key, studio=not tests)
+        if os.name != "nt" or not path.is_file():
+            fail("gallery", "Файл недоступен в Проводнике.", 409)
+        try:
+            subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe"), "/select,", str(path)])
+        except (OSError, KeyError):
+            fail("gallery", "Не удалось открыть Проводник.", 409)
+        return {"opened": True}
 
     @app.get(prefix + "/gallery/{key}/thumbnail")
-    def gallery_thumbnail(key: str, tests: bool = False):
-        path = gallery_call(picture_path, key, studio=not tests)
+    def gallery_thumbnail(key: str, tests: bool = False, trash: bool = False):
+        path = gallery_call(picture_path, key, studio=not tests, trash=trash)
         try:
             return Response(gallery.image_bytes(path, thumbnail=True), media_type="image/jpeg")
         except (EngineError, OSError, ValueError, Image.DecompressionBombError):
@@ -1045,8 +1061,8 @@ def create_app(folder=None, assets=None, *, storage: Storage | None = None):
         return gallery_call(gallery.import_test, key)
 
     @app.get(prefix + "/gallery/{key}")
-    def gallery_detail(key: str):
-        return gallery_call(gallery.item, key)
+    def gallery_detail(key: str, tests: bool = False):
+        return gallery_call(gallery.item, key, tests=tests)
 
     @app.patch(prefix + "/gallery/{key}")
     def gallery_edit(key: str, body: gallery.Edit):

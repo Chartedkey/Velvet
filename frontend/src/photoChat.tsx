@@ -9,6 +9,7 @@ type Chat = {
   send:(request:SendRequest,done:()=>void)=>Promise<void>;
 };
 
+export const ImageWorkspace = createContext(false);
 export const PhotoChatContext = createContext<Chat|null>(null);
 
 export function PhotoChat({chat,photo,frame,ready,close,visible}:{

@@ -751,7 +751,7 @@ def test_gallery_record_lifecycle(lab, profile, tmp_path):
     assert lab.client.get(url).json()["favorite"]
     assert lab.client.get(url).json()["characters"] == ["Гость"]
     assert lab.client.delete(url).is_success
-    assert not file.exists() and not (tmp_path / "Data/Gallery" / (key + ".json")).exists()
+    assert not file.exists() and (tmp_path / "Data/Gallery" / (key + ".json")).exists()
     assert lab.client.get(GALLERY).json()["items"] == []
 
 
@@ -1000,3 +1000,80 @@ def test_saved_model_picks(lab, tmp_path):
     assert data["picks_error"] and data["models"]["first"]
     assert lab.client.put(url, json={"id": "first", "favorite": True}).status_code == 409
     assert path.read_text() == "invalid"
+
+
+def test_gallery_technical_only_and_trash(lab, tmp_path):
+    job = finish(lab, submit(lab, url=STUDIO))
+    key = job["id"]
+    row, = lab.client.get(GALLERY).json()["items"]
+    assert row["seed"] == 12 and row["width"] == row["height"] == 256
+    assert row["steps"] and row["bytes"] and row["elapsed_ms"] >= 0 and row["peak_vram"] > 0
+    data = lab.client.get(GALLERY + "/" + key).json()
+    assert data["recipe"] is None and data["technical"]["params"]["seed"] == 12
+    assert {"positive", "negative"}.isdisjoint(data["technical"]["params"])
+    assert not row["search_text"] and TEXT not in json.dumps(data, ensure_ascii=False)
+
+    def batch(action, *ids):
+        return lab.client.post(GALLERY + "/batch", json={"action": action, "ids": ids})
+
+    assert batch("trash", "../other").status_code == 422
+    assert batch("purge", key).json()["changed"] == 0
+    assert batch("trash", key, key, "0"*32).json() == {"changed": 1, "failed": ["0"*32]}
+    assert lab.client.get(GALLERY + "?trash=true").json()["items"] == [row]
+    assert lab.client.get(GALLERY + "/" + key + "/thumbnail?trash=true").is_success
+    assert lab.client.get(GALLERY + "?trash=true&tests=true").status_code == 409
+    active = tmp_path / "Media/Studio" / job["image"]
+    active.write_bytes(b"occupied")
+    assert batch("restore", key).json()["changed"] == batch("purge", key).json()["changed"] == 0
+    assert active.read_bytes() == b"occupied"
+    active.unlink()
+    assert batch("restore", key).json()["changed"] == 1
+    assert lab.client.get(GALLERY + "/" + key).json() == data
+    assert batch("trash", key).json()["changed"] == batch("purge", key).json()["changed"] == 1
+    assert not (tmp_path / "Media/Trash" / job["image"]).exists()
+    assert not (tmp_path / "Data/Gallery" / (key + ".json")).exists()
+
+
+def test_import_preserves_saved_text_and_test_original(lab):
+    body = {**payload(), "gallery": {"idea": "Лес осенью", "scene": "Осенний лес вечером"}}
+    test = finish(lab, submit(lab, body))
+    key = test["id"]
+    source = lab.client.get(GALLERY + "/" + key + "?tests=true").json()["recipe"]
+    assert source["idea"] == body["gallery"]["idea"] and source["params"]["positive"] == TEXT
+    copy = lab.client.post(GALLERY + "/import/" + key).json()["id"]
+    assert lab.client.get(GALLERY + "/" + copy).json()["recipe"] == source
+    row, = lab.client.get(GALLERY).json()["items"]
+    assert source["idea"] in row["search_text"]
+    for action in ["trash", "purge"]:
+        assert lab.client.post(GALLERY + "/batch", json={"action": action, "ids": [copy]}).json()["changed"] == 1
+    assert lab.client.get(URL + "/" + key).is_success
+
+
+def test_gallery_legacy_header(lab, tmp_path):
+    from PIL.PngImagePlugin import PngInfo
+
+    folder = tmp_path / "Media/Studio"
+    folder.mkdir(parents=True, exist_ok=True)
+    graph = {"1": {"class_type": "KSampler", "inputs": {"seed": 0, "steps": 15}},
+             "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "sub/file.safetensors"}}}
+    for key, text in [("a", "secret\nSteps: 30, Seed: 42, Model: abc"), ("b", json.dumps(graph)),
+                      ("c", json.dumps({**graph, "3": graph["1"]})), ("d", "{invalid")]:
+        info = PngInfo()
+        info.add_text("parameters" if key == "a" else "prompt", text)
+        Image.new("RGB", (37, 45)).save(folder / (key*32 + ".png"), pnginfo=info)
+    rows = {r["id"][0]: r for r in lab.client.get(GALLERY).json()["items"]}
+    assert "secret" not in str(rows) and rows["a"]["model"] == "abc" and rows["a"]["seed"] == 42
+    assert rows["b"]["model"] == "file.safetensors" and rows["b"]["seed"] == 0
+    assert rows["c"]["seed"] is rows["d"]["seed"] is None and rows["d"]["height"] == 45
+
+
+def test_gallery_private_face_parameters(lab, monkeypatch, tmp_path):
+    body = detail_request(lab, monkeypatch)
+    body["detail"]["negative"] = "private negative"
+    monkeypatch.setattr(comfy.face_search, "locate", AsyncMock(return_value=Crop(x=50, y=50, side=80)))
+    job = finish(lab, submit(lab, body, STUDIO))
+    assert job["image"] and job["original"]
+    for key in (job["original"], job["id"]):
+        data = (tmp_path / "Data/Gallery" / (key + ".json")).read_text(encoding="utf-8")
+        assert "technical" in data and TEXT not in data and body["reference"]["data"] not in data
+        assert body["detail"]["prompt"] not in data and body["detail"]["negative"] not in data

@@ -73,6 +73,7 @@ engine.dispose()
         $InstalledVersion = (Invoke-RestMethod "$Url/openapi.json" -WebSession $VelvetSession).info.version
         if ($InstalledVersion -ne $Version) { throw "Expected installed Velvet $Version, found $InstalledVersion." }
         $State = Invoke-RestMethod "$Url/api/v1/state" -WebSession $VelvetSession
+        if (!$State.image_workspace) { throw 'Installed app did not select the image workspace.' }
         if (!$State.character.persona_id -or $State.messages[0].content -ne 'local test' -or $State.settings.panel) {
             throw 'Legacy profile, history or settings did not survive installation.'
         }

@@ -1478,7 +1478,7 @@ test('studio uses local models without an active chat and preserves the exact re
   await button('Скрыть результат и оставить PNG на диске').click();
   await expect(studio.getByAltText('Результат генерации')).toHaveCount(0);
   await button('Простой').click();
-  await studio.getByLabel('Сохранить промт и параметры в Галерее').uncheck();
+  await studio.getByLabel('Сохранить описание и промты в Галерее').uncheck();
   await button('Создать изображение').click();
   await expect(studio.getByText('Место в очереди · 2')).toBeVisible();
   await nav(page,'Тестирование ИИ');

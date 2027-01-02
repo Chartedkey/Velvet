@@ -96,6 +96,7 @@ export interface Job {
 }
 
 export interface State {
+  image_workspace?: boolean;
   older?: boolean; newer?: boolean;
   chat?: ChatConfig|null;
   character: Character | null; messages: Message[]; media: Media[]; memories: Memory[];

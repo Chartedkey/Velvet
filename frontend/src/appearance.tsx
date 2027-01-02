@@ -131,7 +131,7 @@ function LibraryDialog({close, apply}: {close:()=>void;apply:(text:string,name:s
       <header><h2 id="library-title"><BookUser size={18}/>Библиотека внешности</h2>
         <button type="button" className="icon-btn" aria-label="Закрыть" onClick={() => {if (discard()) close();}}><X size={18}/></button></header>
       {error ? <div role="alert" className="lab-alert">{error}</div> : !items ? <small>Загрузка анкет…</small> : !items.length ?
-        <small>Сначала создайте персонажа и заполните внешность в его анкете.</small> : <>
+        <small>Нет сохранённых описаний. Введите внешность вручную в помощнике промтов.</small> : <>
         <label>Персонаж для сцены<select value={id} onChange={e => {
           const next = items.find(item => item.id === e.target.value);
           if (next && discard()) {setId(next.id); setText(next.appearance);setOutfit('');setChoice('');}

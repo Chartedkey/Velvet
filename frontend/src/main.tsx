@@ -1,4 +1,4 @@
-import { PhotoChatContext } from './photoChat';
+import { ImageWorkspace, PhotoChatContext } from './photoChat';
 import { useEffect, useRef, useState } from 'react';
 import { ChatHistory, type Direction } from './chatHistory';
 import { ChatSetup } from './chatSetup';
@@ -50,6 +50,7 @@ function Welcome({ openDemo, openWizard, busy }: { openDemo: () => void; openWiz
 
 function App() {
   const [state, setState] = useState<State | null>(null);
+  const imagesOnly = !!state?.image_workspace;
   const [page, setPage] = useState<Page>('welcome');
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const [error, setError] = useState('');
@@ -146,7 +147,7 @@ function App() {
     await request('/session', 'POST');
     const data = await refresh();
     data.jobs.forEach(job=>watch(job));
-    setPage(current => current === 'welcome' && data.character ? 'chat' : current);
+    setPage(current => current === 'welcome' ? (data.image_workspace ? 'studio' : data.character ? 'chat' : current) : current);
   }
 
   useEffect(() => {
@@ -158,7 +159,7 @@ function App() {
   const running = Object.values(jobs).filter(activeJob);
   const chatJob = running.find(job => job.kind === 'chat');
   const messages = state?.messages;
-  const activePersona = state?.character?.persona_id;
+  const activePersona = imagesOnly ? undefined : state?.character?.persona_id;
   useEffect(() => {
     if (draftOwner.current === activePersona) return;
     const legacy = draftOwner.current === undefined ? readDraft('velvet-chat-draft', '') : '';
@@ -211,7 +212,7 @@ function App() {
     return job;
   }
 
-  const local = state?.chat;
+  const local = imagesOnly ? null : state?.chat;
   function clearPhoto() {
     setAttachment(''); setConsent(false); sendId.current = null;
   }
@@ -309,8 +310,8 @@ function App() {
   }
 
   const lab = useLab(!!state, page === 'lab' || page === 'studio');
-  const studio = page === 'studio' && !demoReplay && lab.snapshot?.enabled !== false;
-  const character = state?.character;
+  const studio = page === 'studio' && !demoReplay && (imagesOnly || lab.snapshot?.enabled !== false);
+  const character = imagesOnly ? null : state?.character;
   const [narrow,setNarrow] = useState(()=>window.matchMedia('(max-width: 480px)').matches);
   useEffect(()=>{
     const query = window.matchMedia('(max-width: 480px)');
@@ -338,7 +339,8 @@ function App() {
       }).catch(showError);
     }} />;
 
-  return <PhotoChatContext.Provider value={local&&activePersona&&character ? {
+  const sections = imagesOnly || !state ? navigation.filter(([id])=>['studio','gallery','lab'].includes(id)) : navigation;
+  return <ImageWorkspace.Provider value={imagesOnly}><PhotoChatContext.Provider value={local&&activePersona&&character ? {
     persona:activePersona, name:character.name, model:local.model, vision:local.vision,
     messages:messages||[], busy:sending, job:chatJob, error, cancel, open:()=>go('chat'),
     async send(body,done) {
@@ -353,26 +355,29 @@ function App() {
   }:null}>
   <div className="shell">
     <aside className={'sidebar' + (menu ? ' open' : '')}>
-      <button className="brand" onClick={() => go(character ? 'chat' : 'welcome')} aria-label="Velvet, главная">
+      <button className="brand" onClick={() => go(imagesOnly ? 'studio' : character ? 'chat' : 'welcome')} aria-label="Velvet, главная">
         <span className="brand-icon"><Sparkles size={20} strokeWidth={1.7} /></span><span>Velvet<i>.</i></span>
       </button>
-      <nav aria-label="Основная навигация">{navigation.map(([key, label, Icon]) =>
+      <nav aria-label="Основная навигация">{sections.map(([key, label, Icon]) =>
         <button key={key} className={page === key ? 'nav-active' : ''} aria-current={page === key ? 'page' : undefined}
           onClick={() => go(key)}><Icon size={19} strokeWidth={1.7} />{label}</button>)}</nav>
       <div className="sidebar-bottom">
         <MonitorPanel lab={lab} open={() => go('lab')} />
-        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>{lab.snapshot?.enabled ? 'Студия · ComfyUI' : 'Чат и студия · демо'}</small></div></div>
-        <button className="sidebar-profile" onClick={() => go(character ? 'profile' : 'settings')}>
+        <div className="local-state"><span className="status-dot" /><div><strong>Локальный режим</strong><small>{imagesOnly || lab.snapshot?.enabled ? 'Студия · ComfyUI' : 'Чат и студия · демо'}</small></div></div>
+        {imagesOnly && <button className="sidebar-profile" aria-current={page==='settings'?'page':undefined}
+          onClick={()=>go('settings')}><span className="avatar"><Settings2 size={17}/></span>
+          <span><strong>Настройки</strong><small>Движки и обновления</small></span></button>}
+        {!imagesOnly && state && <button className="sidebar-profile" onClick={() => go(character ? 'profile' : 'settings')}>
           <span className="avatar">{character ? <img src={portrait(character)} alt="" /> : <UserRound size={17} />}</span>
           <span><strong>{character?.name ?? 'Velvet'}</strong><small>{character ? 'Ваш персонаж' : 'Настройки приложения'}</small></span><ChevronDown size={14} />
-        </button>
+        </button>}
       </div>
     </aside>
     <div className="workspace">
       <header className="topbar">
         <button className="icon-btn mobile-menu" aria-label="Меню" onClick={() => setMenu(!menu)}>{menu ? <X size={21} /> : <Menu size={21} />}</button>
         <div className="breadcrumb"><span>Velvet</span><span>/</span><strong>{navigation.find(([key]) => key === page)?.[1] ?? (page === 'wizard' ? 'Новый персонаж' : 'Первый запуск')}</strong></div>
-        <span className="pill top-pill"><Sparkles size={13} /> {page==='memory' ? 'Локальная память' : page==='chat' && local ? 'Локальный чат' : page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : 'Демо-режим'}</span>
+        <span className="pill top-pill"><Sparkles size={13} /> {page==='memory' ? 'Локальная память' : page==='chat' && local ? 'Локальный чат' : page === 'gallery' && lab.snapshot?.enabled ? 'Локальная галерея' : studio ? 'Локальная студия' : page === 'lab' && lab.snapshot?.enabled ? 'Локальный тест' : imagesOnly ? 'Локальный режим' : 'Демо-режим'}</span>
         {page === 'chat' && character && <button className="icon-btn top-panel" aria-label="Панель персонажа" aria-pressed={panelOpen}
           onClick={togglePanel}><PanelRight size={19} /></button>}
       </header>
@@ -381,12 +386,12 @@ function App() {
         {error && <button className="text-button" onClick={() => void connect().catch(showError)}>Переподключиться</button>}
         <button className="icon-btn" aria-label="Закрыть уведомление" onClick={() => { setError(''); setNotice(''); }}><X size={17} /></button>
       </div>}
-      {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер демо недоступен' : 'Подключение к локальному демо…'}</p></div>}
+      {!state && <div className="empty"><Sparkles size={24} /><p>{error ? 'Сервер Velvet недоступен' : 'Подключение к Velvet…'}</p></div>}
       {state && <LabView imageSettings={imageSettings} visible={page === 'lab'} lab={lab} settings={() => go('settings')} />}
       {state && <StudioView restore={restore} dismiss={()=>setRestore(undefined)} lab={lab} visible={studio} configure={() => {
         setImageSettings(n => n + 1); go('lab');
       }} />}
-      {state && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
+      {state && !imagesOnly && page === 'welcome' && <Welcome openDemo={() => void openDemo()} openWizard={() => go('wizard')} busy={busy} />}
       {state && (page === 'wizard' || (page === 'profile' && character)) && <CharacterEditor
         vision={{enabled: !!lab.snapshot?.enabled, selected: lab.snapshot?.enabled ? lab.snapshot.preferences.selection : null, refresh: lab.refresh}}
         key={page + (state.character?.persona_id ?? "")} state={state} wizard={page === 'wizard'}
@@ -398,8 +403,8 @@ function App() {
           go('chat');
         }} />}
       {state && page === 'gallery' && (lab.snapshot?.enabled ?
-        <LocalGallery active={state.character} attach={local && !reading && !sending && !attachment ? file=>void attach(file) : undefined} refresh={refresh} demo={demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
-        lab.snapshot ? demoGallery : <p>{lab.issue || 'Открываем Галерею…'}</p>)}
+        <LocalGallery active={character??null} attach={local && !reading && !sending && !attachment ? file=>void attach(file) : undefined} refresh={refresh} demo={imagesOnly?null:demoGallery} openStudio={()=>go('studio')} restore={value=>{setRestore(value);go('studio');}}/> :
+        lab.snapshot && !imagesOnly ? demoGallery : <p>{lab.issue || 'Открываем Галерею…'}</p>)}
       {state && page === 'settings' && <SettingsView state={state} save={updateSettings} reset={() => {
         void mutate('/state', 'DELETE').then(ok => {
           if (!ok) return;
@@ -412,10 +417,10 @@ function App() {
           }
           localStorage.removeItem('velvet-character-draft');
           localStorage.removeItem('velvet-character-mode');
-          go('welcome');
+          go(imagesOnly?'studio':'welcome');
         });
       }} />}
-      {state && !character && !studio && ['chat', 'profile', 'studio', 'memory'].includes(page) && <EmptyCharacter onStart={() => go('welcome')} />}
+      {state && !imagesOnly && !character && !studio && ['chat', 'profile', 'studio', 'memory'].includes(page) && <EmptyCharacter onStart={() => go('welcome')} />}
       {state && character && page === 'memory' && <MemoryView key={activePersona} state={state} mutate={mutate} />}
       {state && character && page === 'studio' && !studio && !imageDialog && imageForm}
       {state && character && page === 'chat' && <div className={'chat-layout' + (panelOpen ? '' : ' collapsed')}>
@@ -572,7 +577,7 @@ function App() {
         {imageForm}
       </Modal>}
     </div>
-  </div></PhotoChatContext.Provider>;
+  </div></PhotoChatContext.Provider></ImageWorkspace.Provider>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

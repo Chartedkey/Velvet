@@ -1,4 +1,4 @@
-import { PhotoChat, PhotoChatContext } from './photoChat';
+import { ImageWorkspace, PhotoChat, PhotoChatContext } from './photoChat';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ImagePlus, MessageCircle, RefreshCw, Send, X } from 'lucide-react';
@@ -35,6 +35,7 @@ export function DiscussPhoto({source,disabled,label}:{source:Source;disabled?:bo
 }
 
 function Conversation({source,close,replace}:{source:Source;close:()=>void;replace:()=>void}) {
+  const imagesOnly=useContext(ImageWorkspace);
   const chat=useContext(PhotoChatContext);
   const [inChat,showChat]=useState(false);
   const character=inChat&&!!chat;
@@ -193,8 +194,8 @@ function Conversation({source,close,replace}:{source:Source;close:()=>void;repla
     <div className="lab-tabs">
       {(Object.keys(modes) as Mode[]).map(id=><button type="button" key={id} disabled={busy}
         aria-pressed={!character&&mode===id} onClick={()=>{showChat(false);if(mode!==id)change(id);}}>{modes[id]}</button>)}
-      <button type="button" disabled={busy||!chat} title={chat?chat.name:'Настройте локальную модель в чате'}
-        aria-pressed={character} onClick={()=>showChat(true)}>С персонажем</button>
+      {!imagesOnly&&<button type="button" disabled={busy||!chat} title={chat?chat.name:'Настройте локальную модель в чате'}
+        aria-pressed={character} onClick={()=>showChat(true)}>С персонажем</button>}
     </div></header>
     <div className="photo-layout">
       <aside>
@@ -207,8 +208,8 @@ function Conversation({source,close,replace}:{source:Source;close:()=>void;repla
         </>}
         {source.frame&&<button className="text-button" type="button" disabled={busy} onClick={replace}>Выбрать другое фото с компьютера</button>}
         <small>{character?'После отправки копия фото и сообщения сохранятся в основном чате на этом компьютере.':
-          'Фото обрабатывается локально после отправки. Переписка остаётся вне памяти персонажа.'}</small>
-        {!chat&&<small>Для беседы с персонажем выберите локальную модель в разделе «Чат → Модели чата».</small>}
+          'Фото обрабатывается локально после отправки. Обсуждение не записывается в чат.'}</small>
+        {!imagesOnly&&!chat&&<small>Для беседы с персонажем выберите локальную модель в разделе «Чат → Модели чата».</small>}
         {!character&&helper&&<details open={!!source.scene}>
           <summary>Замысел и исходный промт</summary>
           <p>{source.scene||'Описание сцены отсутствует.'}</p><p>{original||'Промт не сохранён.'}</p>

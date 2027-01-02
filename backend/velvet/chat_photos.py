@@ -215,7 +215,7 @@ class RequestedPhoto:
         image_graphs.build(self.binding, params)
         body = ImageTest(binding=self.binding, params=params, allow_ram=self.binding.memory_mode != "gpu",
                          gallery=self.recipe, reference=self.reference, detail=self.detail)
-        self.step = dict(runtime("image"), studio=True, report=image_report(body))
+        self.step = dict(runtime("image"), studio=True, private_chat=self.recipe is None, report=image_report(body))
         try:
             await resources.execute(self.step, body, self.cancel)
         except EngineError:
